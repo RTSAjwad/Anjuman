@@ -105,6 +105,32 @@ later is a swap of one function's implementation, not a handler sweep.
    orthogonal, matching the existing US-4.7 tests.
 3. ~~Admin trump~~ → **kept** (admin manages any deck in school).
 4. Membership second axis (`class_members.membership_role` vs. global `users.role`)
-   — kept distinct for now; revisit when class-scoped management appears.
+   → **resolved (class management, 2026)** — `membership_role` is **derived from the
+   target user's global `users.role`** at add time (a teacher added becomes a
+   class-teacher, a student becomes a class-student; admins are ineligible to be
+   added). It is *not* independently editable. Class-membership only grants
+   **study/roster-read access**; it never grants governance.
 5. Role in JWT vs DB — kept in JWT for this pass; the capability seam makes a
    later DB-backed move a one-function swap.
+
+---
+
+## Class management decisions (recorded 2026-12)
+
+Resolved when implementing the class-management client surface (CRUD + roster):
+
+- **Governance gates (kept, no change):** every mutation requires
+  `check_teacher_or_admin` first (students are always `403`). Then:
+  - `create_class` — any teacher/admin.
+  - `rename`/`archive`/`add_member`/`remove_member` — admin, creator, **or any
+    class member** (`check_class_member`); a teacher who is *not* a member cannot
+    administer it. This means a co-teacher added to a class can rename it and
+    manage its roster, but is not the owner.
+  - `delete` — admin or **creator only** (`check_class_owner`).
+- **Students are read-only:** list (their own, non-archived) classes, and view a
+  class's full roster. They can perform no action.
+- **Roster privacy:** the roster (including members' `email` addresses) is
+  returned in full to *any* member, including students. This is **kept for now**
+  and explicitly recorded; redacting emails from the student-facing roster is a
+  flagged follow-up if privacy requirements change.
+- **No dashboard/analytics in this pass** — class work is CRUD + roster only.
