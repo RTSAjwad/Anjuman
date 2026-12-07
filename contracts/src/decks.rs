@@ -131,7 +131,7 @@ pub struct TransferOwner {
 }
 
 /// Expected JSON body for adding a deck to a class.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AddDeckToClass {
     pub class_id: i64,

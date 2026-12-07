@@ -24,9 +24,9 @@ use anjuman_contracts::cards::{
     MoveCardResponse, NoteModResponse, RepositionBody, RepositionResponse, RescheduleBody,
 };
 use anjuman_contracts::decks::{
-    ClassInfo, CollaboratorResponse, CreateDeck, DeckCountsResponse, DeckDetailResponse,
-    DeckResponse, DeleteDeckQuery, LimitMode, SetDeckOptions, ShareDeck, TransferOwner,
-    UpdateDeck,
+    AddDeckToClass, ClassInfo, CollaboratorResponse, CreateDeck, DeckCountsResponse,
+    DeckDetailResponse, DeckResponse, DeleteDeckQuery, LimitMode, SetDeckOptions, ShareDeck,
+    TransferOwner, UpdateDeck,
 };
 use anjuman_contracts::deck_options::{DeckOptions, UpdateDeckOptions};
 use anjuman_contracts::note_types::NoteTypeResponse;
@@ -273,6 +273,16 @@ pub enum Event {
     DeckTransferOwner {
         deck_id: i64,
         user_id: i64,
+    },
+    /// Assign a deck to one of the caller's classes (grants study to its members).
+    AddDeckToClass {
+        deck_id: i64,
+        class_id: i64,
+    },
+    /// Remove a deck from a class (revokes that class's members' study access).
+    RemoveDeckFromClass {
+        deck_id: i64,
+        class_id: i64,
     },
     /// Search the school's teachers/admins (for the share/transfer picker).
     UsersSearchRequested {
@@ -625,6 +635,14 @@ pub enum Event {
     #[serde(skip)]
     #[facet(skip)]
     DeckOwnerTransferred(#[facet(opaque)] crux_http::Result<crux_http::Response<DeckResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    DeckClassAdded(#[facet(opaque)] crux_http::Result<crux_http::Response<MessageResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    DeckClassRemoved(#[facet(opaque)] crux_http::Result<crux_http::Response<MessageResponse>>),
 
     #[serde(skip)]
     #[facet(skip)]
@@ -4132,6 +4150,56 @@ impl crux_core::App for Anjuman {
                 render::render()
             }
 
+            Event::AddDeckToClass { deck_id, class_id } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.deck_detail_error = None;
+                let body = AddDeckToClass { class_id };
+                Http::post(format!("{API_URL}/decks/{deck_id}/classes"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body_json(&body)
+                    .expect("serialize add deck to class")
+                    .expect_json()
+                    .build()
+                    .then_send(Event::DeckClassAdded)
+            }
+
+            Event::DeckClassAdded(Ok(_)) => {
+                model.deck_detail_error = None;
+                // Refresh the detail so the new class appears.
+                refresh_deck_detail(model)
+            }
+
+            Event::DeckClassAdded(Err(e)) => {
+                model.deck_detail_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::RemoveDeckFromClass { deck_id, class_id } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.deck_detail_error = None;
+                Http::delete(format!("{API_URL}/decks/{deck_id}/classes/{class_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::DeckClassRemoved)
+            }
+
+            Event::DeckClassRemoved(Ok(_)) => {
+                model.deck_detail_error = None;
+                refresh_deck_detail(model)
+            }
+
+            Event::DeckClassRemoved(Err(e)) => {
+                model.deck_detail_error = Some(e.to_string());
+                render::render()
+            }
+
             Event::UsersSearchRequested { q } => {
                 let token = match &model.auth {
                     Auth::Authenticated { token, .. } => token.clone(),
@@ -5266,6 +5334,99 @@ mod tests {
         assert!(
             events.iter().any(|e| matches!(e, Event::DecksRequested)),
             "should re-fetch decks, got {events:?}"
+        );
+    }
+
+    /// `AddDeckToClass` emits `POST /decks/{id}/classes` with a `AddDeckToClass` body.
+    #[test]
+    fn add_deck_to_class_emits_post_with_body() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::AddDeckToClass {
+                deck_id: 7,
+                class_id: 5,
+            },
+            &mut model,
+        );
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "POST");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/decks/7/classes"
+                );
+                let body: AddDeckToClass =
+                    serde_json::from_slice(&req.operation.body).expect("body is JSON");
+                assert_eq!(body.class_id, 5);
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `RemoveDeckFromClass` emits `DELETE /decks/{id}/classes/{class_id}`.
+    #[test]
+    fn remove_deck_from_class_emits_delete() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::RemoveDeckFromClass {
+                deck_id: 7,
+                class_id: 5,
+            },
+            &mut model,
+        );
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "DELETE");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/decks/7/classes/5"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `DeckClassAdded(Ok)` re-fetches the deck detail.
+    #[test]
+    fn deck_class_added_refreshes_deck_detail() {
+        let mut model = authenticated_model();
+        model.deck_detail = Some(deck_detail(7));
+
+        let app = Anjuman::default();
+        let response = ResponseBuilder::ok()
+            .body(MessageResponse {
+                message: "Deck added to class".to_string(),
+            })
+            .build();
+        let mut command = app.update(Event::DeckClassAdded(Ok(response)), &mut model);
+
+        let events: Vec<Event> = command.events().collect();
+        assert!(
+            events.iter().any(|e| matches!(e, Event::DeckDetailRequested { .. })),
+            "should re-fetch detail, got {events:?}"
+        );
+    }
+
+    /// `DeckClassRemoved(Ok)` re-fetches the deck detail.
+    #[test]
+    fn deck_class_removed_refreshes_deck_detail() {
+        let mut model = authenticated_model();
+        model.deck_detail = Some(deck_detail(7));
+
+        let app = Anjuman::default();
+        let response = ResponseBuilder::ok()
+            .body(MessageResponse {
+                message: "Deck removed from class".to_string(),
+            })
+            .build();
+        let mut command = app.update(Event::DeckClassRemoved(Ok(response)), &mut model);
+
+        let events: Vec<Event> = command.events().collect();
+        assert!(
+            events.iter().any(|e| matches!(e, Event::DeckDetailRequested { .. })),
+            "should re-fetch detail, got {events:?}"
         );
     }
 
