@@ -16,6 +16,9 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, Permissions, UserResponse};
+use anjuman_contracts::classes::{
+    AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
+};
 use anjuman_contracts::cards::{
     CardBrowserPage, CardBrowserQuery, CardBrowserResponse, CardModResponse, MoveCardBody,
     MoveCardResponse, NoteModResponse, RepositionBody, RepositionResponse, RescheduleBody,
@@ -81,6 +84,7 @@ pub enum CurrentRoute {
     Study,
     DeckOptions,
     NoteTypes,
+    Classes,
 }
 
 /// The entire application state.
@@ -166,6 +170,12 @@ pub struct Model {
     pub note_types_error: Option<String>,
     /// The note type currently open in the note-type editor (full detail).
     pub selected_note_type: Option<NoteTypeResponse>,
+    /// The caller's classes (from `GET /classes`).
+    pub classes: Vec<ClassResponse>,
+    /// The class roster currently open in the classes screen (class + members).
+    pub selected_class: Option<RosterResponse>,
+    /// A human-readable error from the last class request, if any.
+    pub class_error: Option<String>,
     /// The notes browser result set (from `GET /notes`).
     pub notes: Vec<NoteResponse>,
     /// Notes page info (page/per-page/total).
@@ -366,6 +376,40 @@ pub enum Event {
         note_type_id: i64,
         template_ids: Vec<i64>,
     },
+    /// Fetch the caller's classes (list).
+    ClassesRequested,
+    /// Fetch a single class's roster (class + members) for the class screen.
+    ClassRosterRequested {
+        class_id: i64,
+    },
+    /// Create a new class (teacher/admin).
+    ClassCreate {
+        name: String,
+        description: Option<String>,
+    },
+    /// Rename a class (teacher/admin member).
+    ClassRename {
+        class_id: i64,
+        name: String,
+    },
+    /// Toggle a class's archive status (teacher/admin member).
+    ClassArchive {
+        class_id: i64,
+    },
+    /// Delete a class (admin or creator).
+    ClassDelete {
+        class_id: i64,
+    },
+    /// Add a user to a class (teacher/admin member).
+    ClassAddMember {
+        class_id: i64,
+        user_id: i64,
+    },
+    /// Remove a user from a class (teacher/admin member).
+    ClassRemoveMember {
+        class_id: i64,
+        user_id: i64,
+    },
     /// Fetch notes with a filter (page/filter/sort), the note analog of
     /// `CardsRequested`.
     NotesRequested {
@@ -513,6 +557,8 @@ pub enum Event {
     ShowNotes,
     /// Navigate to the note-type editor (top-level nav — clears any open deck).
     ShowNoteTypes,
+    /// Navigate to the classes screen (top-level nav — clears any open deck).
+    ShowClasses,
 
     // --- Core-local completion events (never cross the FFI boundary) ---
 
@@ -667,6 +713,38 @@ pub enum Event {
     #[serde(skip)]
     #[facet(skip)]
     NoteTypeTemplateChanged(#[facet(opaque)] crux_http::Result<crux_http::Response<NoteTypeResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ClassesResult(#[facet(opaque)] crux_http::Result<crux_http::Response<Vec<ClassResponse>>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ClassRosterResult(#[facet(opaque)] crux_http::Result<crux_http::Response<RosterResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ClassCreated(#[facet(opaque)] crux_http::Result<crux_http::Response<ClassResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ClassRenamed(#[facet(opaque)] crux_http::Result<crux_http::Response<ClassResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ClassArchived(#[facet(opaque)] crux_http::Result<crux_http::Response<ClassResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ClassDeleted(#[facet(opaque)] crux_http::Result<crux_http::Response<MessageResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ClassMemberAdded(#[facet(opaque)] crux_http::Result<crux_http::Response<MemberResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ClassMemberRemoved(#[facet(opaque)] crux_http::Result<crux_http::Response<MessageResponse>>),
 
     #[serde(skip)]
     #[facet(skip)]
@@ -856,6 +934,12 @@ pub struct ViewModel {
     pub note_types_error: Option<String>,
     /// The note type open in the note-type editor (full detail), if any.
     pub selected_note_type: Option<NoteTypeView>,
+    /// The caller's classes (for the classes screen).
+    pub classes: Vec<ClassView>,
+    /// The class roster open in the classes screen, if any.
+    pub selected_class: Option<RosterView>,
+    /// A human-readable error from the last class request, if any.
+    pub class_error: Option<String>,
     /// The notes browser results to render (US-4.13).
     pub notes: Vec<NoteView>,
     /// Notes page info.
@@ -1411,6 +1495,67 @@ impl From<&SearchResult> for UserSearchView {
     }
 }
 
+/// A class shown in the classes screen (Facet mirror of `ClassResponse`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ClassView {
+    pub id: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub archived: bool,
+    pub created_by: i64,
+}
+
+impl From<&ClassResponse> for ClassView {
+    fn from(c: &ClassResponse) -> Self {
+        ClassView {
+            id: c.id,
+            name: c.name.clone(),
+            description: c.description.clone(),
+            archived: c.archived,
+            created_by: c.created_by,
+        }
+    }
+}
+
+/// A member of a class (Facet mirror of `MemberResponse`); `role` is the
+/// lowercase global role string (`admin`/`teacher`/`student`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct MemberView {
+    pub user_id: i64,
+    pub email: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub role: String,
+}
+
+impl From<&MemberResponse> for MemberView {
+    fn from(m: &MemberResponse) -> Self {
+        MemberView {
+            user_id: m.user_id,
+            email: m.email.clone(),
+            first_name: m.first_name.clone(),
+            last_name: m.last_name.clone(),
+            role: m.role.to_string(),
+        }
+    }
+}
+
+/// A class roster (class + members), Facet mirror of `RosterResponse`.
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct RosterView {
+    pub class: ClassView,
+    pub members: Vec<MemberView>,
+}
+
+impl From<&RosterResponse> for RosterView {
+    fn from(r: &RosterResponse) -> Self {
+        RosterView {
+            class: ClassView::from(&r.class),
+            members: r.members.iter().map(MemberView::from).collect(),
+        }
+    }
+}
+
 /// Build the nested deck tree from the flat `GET /decks` response.
 ///
 /// Children are attached to their parent by `parent_id` (decks whose
@@ -1516,6 +1661,21 @@ fn refresh_note_types_and_detail(model: &Model) -> Command<Effect, Event> {
             }))
             .and(list),
         None => render::render().and(list),
+    }
+}
+
+/// Refresh the class list after a class mutation.
+fn refresh_classes() -> Command<Effect, Event> {
+    render::render().and(Command::event(Event::ClassesRequested))
+}
+
+/// Re-fetch the open class's roster after a member mutation (no-op if none).
+fn refresh_class_roster(model: &Model) -> Command<Effect, Event> {
+    match model.selected_class.as_ref() {
+        Some(roster) => render::render().and(Command::event(Event::ClassRosterRequested {
+            class_id: roster.class.id,
+        })),
+        None => render::render(),
     }
 }
 
@@ -1985,6 +2145,9 @@ impl crux_core::App for Anjuman {
                 model.notes_selected = None;
                 model.study_note = None;
                 model.pending_note_delete = None;
+                model.classes.clear();
+                model.selected_class = None;
+                model.class_error = None;
                 model.route = CurrentRoute::DeckList;
                 let clear = crux_kv::KeyValue::delete(TOKEN_KEY).then_send(Event::TokenDeleted);
                 render::render().and(clear)
@@ -2057,6 +2220,15 @@ impl crux_core::App for Anjuman {
                 model.note_types_error = None;
                 model.selected_note_type = None;
                 render::render().and(Command::event(Event::NoteTypesRequested))
+            }
+
+            Event::ShowClasses => {
+                // Top-level nav: leave any open deck and open the classes screen.
+                clear_deck_selection(model);
+                model.route = CurrentRoute::Classes;
+                model.class_error = None;
+                model.selected_class = None;
+                render::render().and(Command::event(Event::ClassesRequested))
             }
 
             Event::DeckOptionsRequested { deck_id } => {
@@ -2590,6 +2762,203 @@ impl crux_core::App for Anjuman {
 
             Event::NoteTypeTemplateChanged(Err(e)) => {
                 model.note_types_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ClassesRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.class_error = None;
+                Http::get(format!("{API_URL}/classes"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ClassesResult)
+            }
+
+            Event::ClassesResult(Ok(mut response)) => {
+                model.classes = response.take_body().expect("classes response has a body");
+                model.class_error = None;
+                render::render()
+            }
+
+            Event::ClassesResult(Err(e)) => {
+                model.class_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ClassRosterRequested { class_id } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.class_error = None;
+                Http::get(format!("{API_URL}/classes/{class_id}/roster"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ClassRosterResult)
+            }
+
+            Event::ClassRosterResult(Ok(mut response)) => {
+                model.selected_class =
+                    Some(response.take_body().expect("roster response has a body"));
+                model.class_error = None;
+                render::render()
+            }
+
+            Event::ClassRosterResult(Err(e)) => {
+                model.class_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ClassCreate { name, description } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.class_error = None;
+                let body = CreateClass { name, description };
+                Http::post(format!("{API_URL}/classes"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body_json(&body)
+                    .expect("serialize create class")
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ClassCreated)
+            }
+
+            Event::ClassCreated(Ok(_)) => {
+                model.class_error = None;
+                refresh_classes()
+            }
+
+            Event::ClassCreated(Err(e)) => {
+                model.class_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ClassRename { class_id, name } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.class_error = None;
+                let body = RenameClass { name };
+                Http::patch(format!("{API_URL}/classes/{class_id}/rename"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body_json(&body)
+                    .expect("serialize rename class")
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ClassRenamed)
+            }
+
+            Event::ClassRenamed(Ok(_)) => {
+                model.class_error = None;
+                refresh_classes()
+            }
+
+            Event::ClassRenamed(Err(e)) => {
+                model.class_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ClassArchive { class_id } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.class_error = None;
+                Http::post(format!("{API_URL}/classes/{class_id}/archive"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ClassArchived)
+            }
+
+            Event::ClassArchived(Ok(_)) => {
+                model.class_error = None;
+                refresh_classes()
+            }
+
+            Event::ClassArchived(Err(e)) => {
+                model.class_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ClassDelete { class_id } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.class_error = None;
+                Http::delete(format!("{API_URL}/classes/{class_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ClassDeleted)
+            }
+
+            Event::ClassDeleted(Ok(_)) => {
+                model.class_error = None;
+                model.selected_class = None;
+                render::render().and(Command::event(Event::ClassesRequested))
+            }
+
+            Event::ClassDeleted(Err(e)) => {
+                model.class_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ClassAddMember { class_id, user_id } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.class_error = None;
+                let body = AddMember { user_id };
+                Http::post(format!("{API_URL}/classes/{class_id}/members"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body_json(&body)
+                    .expect("serialize add member")
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ClassMemberAdded)
+            }
+
+            Event::ClassMemberAdded(Ok(_)) => {
+                model.class_error = None;
+                refresh_class_roster(model)
+            }
+
+            Event::ClassMemberAdded(Err(e)) => {
+                model.class_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ClassRemoveMember { class_id, user_id } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.class_error = None;
+                Http::delete(format!("{API_URL}/classes/{class_id}/members/{user_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ClassMemberRemoved)
+            }
+
+            Event::ClassMemberRemoved(Ok(_)) => {
+                model.class_error = None;
+                refresh_class_roster(model)
+            }
+
+            Event::ClassMemberRemoved(Err(e)) => {
+                model.class_error = Some(e.to_string());
                 render::render()
             }
 
@@ -3871,6 +4240,9 @@ impl crux_core::App for Anjuman {
                 note_types: model.note_types.iter().map(NoteTypeView::from).collect(),
                 note_types_error: model.note_types_error.clone(),
                 selected_note_type: model.selected_note_type.as_ref().map(NoteTypeView::from),
+                classes: model.classes.iter().map(ClassView::from).collect(),
+                selected_class: model.selected_class.as_ref().map(RosterView::from),
+                class_error: model.class_error.clone(),
                 notes: model.notes.iter().map(NoteView::from).collect(),
                 notes_page: model.notes_page,
                 notes_per_page: model.notes_per_page,
@@ -3917,6 +4289,9 @@ impl crux_core::App for Anjuman {
                 note_types: Vec::new(),
                 note_types_error: None,
                 selected_note_type: None,
+                classes: Vec::new(),
+                selected_class: None,
+                class_error: None,
                 notes: Vec::new(),
                 notes_page: 1,
                 notes_per_page: 50,
@@ -4339,6 +4714,36 @@ mod tests {
                 back_pattern: "{{Front}}<hr>{{Back}}".to_string(),
             }],
             ..note_type(id, name)
+        }
+    }
+
+    fn class_response(id: i64, name: &str) -> ClassResponse {
+        ClassResponse {
+            id,
+            school_id: 1,
+            name: name.to_string(),
+            description: None,
+            archived: false,
+            created_by: 1,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn member(user_id: i64, email: &str) -> MemberResponse {
+        MemberResponse {
+            user_id,
+            email: email.to_string(),
+            first_name: "First".to_string(),
+            last_name: "Last".to_string(),
+            role: UserRole::Student,
+            joined_at: Utc::now(),
+        }
+    }
+
+    fn roster(id: i64, name: &str) -> RosterResponse {
+        RosterResponse {
+            class: class_response(id, name),
+            members: vec![member(2, "s@b.c")],
         }
     }
 
@@ -7435,6 +7840,245 @@ mod tests {
         let _ = update(Event::ShowNoteTypes, &mut model);
         assert_eq!(model.route, CurrentRoute::NoteTypes);
         assert!(model.selected_deck.is_none());
+    }
+
+    // --------------------------------------------------------------------
+    // Classes (US-classes — CRUD + roster)
+    // --------------------------------------------------------------------
+
+    /// `ShowClasses` sets the route, clears any open deck, and fetches classes.
+    #[test]
+    fn show_classes_sets_route_and_fetches() {
+        let mut model = authenticated_model();
+        model.decks = vec![deck(1, "Spanish")];
+        model.selected_deck = Some(find_deck(&model.decks.clone(), 1).unwrap());
+
+        let app = Anjuman::default();
+        let mut command = app.update(Event::ShowClasses, &mut model);
+        let events: Vec<Event> = command.events().collect();
+
+        assert_eq!(model.route, CurrentRoute::Classes);
+        assert!(model.selected_deck.is_none());
+        assert!(
+            events.iter().any(|e| matches!(e, Event::ClassesRequested)),
+            "should fetch classes, got {events:?}"
+        );
+    }
+
+    /// `ClassesRequested` emits `GET /classes`.
+    #[test]
+    fn classes_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::ClassesRequested, &mut model);
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "GET");
+                assert_eq!(req.operation.url.as_str(), "http://127.0.0.1:3000/classes");
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `ClassesResult(Ok)` populates the class list + view.
+    #[test]
+    fn classes_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok()
+            .body(vec![class_response(1, "Biology 101")])
+            .build();
+        let _ = update(Event::ClassesResult(Ok(response)), &mut model);
+
+        let vm = Anjuman.view(&model);
+        assert_eq!(vm.classes.len(), 1);
+        assert_eq!(vm.classes[0].name, "Biology 101");
+    }
+
+    /// `ClassRosterRequested` emits `GET /classes/{id}/roster`.
+    #[test]
+    fn class_roster_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::ClassRosterRequested { class_id: 7 }, &mut model);
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "GET");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/classes/7/roster"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `ClassRosterResult(Ok)` populates `selected_class` (class + members).
+    #[test]
+    fn class_roster_result_populates_selected() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(roster(7, "Biology 101")).build();
+        let _ = update(Event::ClassRosterResult(Ok(response)), &mut model);
+
+        let vm = Anjuman.view(&model);
+        let sel = vm.selected_class.expect("selected_class");
+        assert_eq!(sel.class.name, "Biology 101");
+        assert_eq!(sel.members.len(), 1);
+        assert_eq!(sel.members[0].email, "s@b.c");
+    }
+
+    /// `ClassCreate` emits `POST /classes` with a `CreateClass` body.
+    #[test]
+    fn class_create_emits_post_with_body() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::ClassCreate {
+                name: "Biology 101".to_string(),
+                description: Some("Intro".to_string()),
+            },
+            &mut model,
+        );
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "POST");
+                assert_eq!(req.operation.url.as_str(), "http://127.0.0.1:3000/classes");
+                let body: CreateClass =
+                    serde_json::from_slice(&req.operation.body).expect("body is JSON");
+                assert_eq!(body.name, "Biology 101");
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `ClassRename` emits `PATCH /classes/{id}/rename` with a `RenameClass` body.
+    #[test]
+    fn class_rename_emits_patch_with_body() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::ClassRename {
+                class_id: 7,
+                name: "Bio".to_string(),
+            },
+            &mut model,
+        );
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "PATCH");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/classes/7/rename"
+                );
+                let body: RenameClass =
+                    serde_json::from_slice(&req.operation.body).expect("body is JSON");
+                assert_eq!(body.name, "Bio");
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `ClassArchive` emits `POST /classes/{id}/archive`.
+    #[test]
+    fn class_archive_emits_post() {
+        let mut model = authenticated_model();
+        let effects = update(Event::ClassArchive { class_id: 7 }, &mut model);
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "POST");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/classes/7/archive"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `ClassDelete` emits `DELETE /classes/{id}`.
+    #[test]
+    fn class_delete_emits_delete() {
+        let mut model = authenticated_model();
+        let effects = update(Event::ClassDelete { class_id: 7 }, &mut model);
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "DELETE");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/classes/7"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `ClassAddMember` emits `POST /classes/{id}/members` with an `AddMember` body.
+    #[test]
+    fn class_add_member_emits_post_with_body() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::ClassAddMember {
+                class_id: 7,
+                user_id: 2,
+            },
+            &mut model,
+        );
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "POST");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/classes/7/members"
+                );
+                let body: AddMember =
+                    serde_json::from_slice(&req.operation.body).expect("body is JSON");
+                assert_eq!(body.user_id, 2);
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `ClassRemoveMember` emits `DELETE /classes/{id}/members/{user_id}`.
+    #[test]
+    fn class_remove_member_emits_delete() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::ClassRemoveMember {
+                class_id: 7,
+                user_id: 2,
+            },
+            &mut model,
+        );
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "DELETE");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/classes/7/members/2"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `ClassMemberAdded(Ok)` re-fetches the open roster.
+    #[test]
+    fn class_member_added_refreshes_roster() {
+        let mut model = authenticated_model();
+        model.selected_class = Some(roster(7, "Bio"));
+
+        let app = Anjuman::default();
+        let response = ResponseBuilder::ok().body(member(3, "t@b.c")).build();
+        let mut command = app.update(Event::ClassMemberAdded(Ok(response)), &mut model);
+
+        let events: Vec<Event> = command.events().collect();
+        assert!(
+            events.iter().any(|e| matches!(e, Event::ClassRosterRequested { .. })),
+            "should re-fetch roster, got {events:?}"
+        );
     }
 
     // --------------------------------------------------------------------

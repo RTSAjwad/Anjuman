@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::shared::UserRole;
 
 /// Expected JSON body for creating a class.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreateClass {
     pub name: String,
@@ -14,14 +14,14 @@ pub struct CreateClass {
 }
 
 /// Expected JSON body for renaming a class.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RenameClass {
     pub name: String,
 }
 
 /// Expected JSON body for adding a member to a class.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AddMember {
     /// The user to add to the class.
@@ -29,7 +29,7 @@ pub struct AddMember {
 }
 
 /// A class as returned to clients.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ClassResponse {
     pub id: i64,
@@ -42,7 +42,7 @@ pub struct ClassResponse {
 }
 
 /// A single member of a class.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct MemberResponse {
     pub user_id: i64,
@@ -54,7 +54,7 @@ pub struct MemberResponse {
 }
 
 /// A class together with its full roster.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RosterResponse {
     pub class: ClassResponse,
