@@ -36,7 +36,6 @@ use anjuman_contracts::MessageResponse;
 use crate::{
     auth::AuthUser,
     db_types::{DbMembershipRole, DbUserRole},
-    permissions::can_administer_school,
     state::AppState,
 };
 
@@ -51,8 +50,7 @@ fn check_teacher_or_admin(claims: &crate::auth::Claims) -> Result<(), (StatusCod
 }
 
 /// Check whether the caller is authorised to manage a specific class.
-/// Admins can manage any class in their school. Teachers can only manage
-/// classes they created. Returns Ok(()) if authorised, Err otherwise.
+/// Admins behave as teachers: they can manage a class only if they created it.
 pub async fn check_class_owner(
     db: &sqlx::PgPool,
     class_id: i64,
@@ -69,12 +67,8 @@ pub async fn check_class_owner(
     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?
     .ok_or((StatusCode::NOT_FOUND, "Class not found"))?;
 
-    // Admins can manage any class in their school.
-    if can_administer_school(claims) {
-        return Ok(());
-    }
-
-    // Teachers can only manage classes they created.
+    // Teacher-or-admin may manage a class only if they created it (no admin
+    // trump — parity with deck governance).
     if row.created_by != claims.sub {
         return Err((
             StatusCode::FORBIDDEN,
@@ -85,8 +79,8 @@ pub async fn check_class_owner(
     Ok(())
 }
 
-/// Check whether the caller is a member of the class (or owner, or admin).
-/// Returns Ok(()) if the caller can view the class.
+/// Check whether the caller is a member of the class (or owner). Admins behave
+/// as teachers: no school-wide access — they must own or belong to the class.
 pub async fn check_class_member(
     db: &sqlx::PgPool,
     class_id: i64,
@@ -103,17 +97,12 @@ pub async fn check_class_member(
     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?
     .ok_or((StatusCode::NOT_FOUND, "Class not found"))?;
 
-    // Admin can view any class in their school.
-    if can_administer_school(claims) {
-        return Ok(());
-    }
-
-    // Owner can view their own class.
+    // Owner can view their own class (regardless of role).
     if row.created_by == claims.sub {
         return Ok(());
     }
 
-    // Check if the user is a class member.
+    // Otherwise the caller must be a class member.
     let is_member = sqlx::query_scalar!(
         "SELECT COUNT(*) FROM class_members WHERE class_id = $1 AND user_id = $2",
         class_id,
@@ -192,44 +181,15 @@ pub async fn create_class(
 
 /// `GET /classes` — List classes the caller belongs to.
 ///
-/// Admins see all classes in their school (including archived).
-/// Teachers and students see classes they own or are members of.
-/// Archived classes are excluded for non-admins by default.
+/// Teachers, students, and admins alike see classes they own or are members of.
+/// Archived classes are excluded by default. (Admins are **not** given
+/// school-wide class visibility — parity with the deck model, where the Admin
+/// role grants no special resource access.)
 pub async fn list_classes(
     AuthUser(claims): AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ClassResponse>>, (StatusCode, &'static str)> {
-    if can_administer_school(&claims) {
-        // Admins see all classes in their school.
-        let rows = sqlx::query!(
-            r#"
-            SELECT id, school_id, name, description, archived, created_by, created_at
-            FROM classes
-            WHERE school_id = $1
-            ORDER BY name
-            "#,
-            claims.school_id
-        )
-        .fetch_all(&state.db)
-        .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
-
-        let classes: Vec<ClassResponse> = rows
-            .into_iter()
-            .map(|r| ClassResponse {
-                id: r.id,
-                school_id: r.school_id,
-                name: r.name,
-                description: r.description,
-                archived: r.archived,
-                created_by: r.created_by,
-                created_at: r.created_at,
-            })
-            .collect();
-        return Ok(Json(classes));
-    }
-
-    // Teachers and students: classes they own or are members of.
+    // Owners + members of a class (all roles, including admins).
     let rows = sqlx::query!(
         r#"
         SELECT DISTINCT c.id, c.school_id, c.name, c.description,

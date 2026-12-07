@@ -61,7 +61,7 @@ returns `Manage` only for an owner, `Contribute` only for a collaborator — the
 `Admin` role alone grants neither study nor governance/visibility on any deck the
 admin does not own or collaborate on (matching `list_decks`/`list_notes`'s
 owner/collaborator filter). School/user administration (`can_administer_school`,
-`can_manage_users`) and class management remain admin-permissive.
+`can_manage_users`) remain admin-permissive.
 
 The transition is **Option A now, structured so B drops in later**: the
 `has_permission`/capability seam is the *single* funnel every decision passes
@@ -122,11 +122,19 @@ Resolved when implementing the class-management client surface (CRUD + roster):
 - **Governance gates (kept, no change):** every mutation requires
   `check_teacher_or_admin` first (students are always `403`). Then:
   - `create_class` — any teacher/admin.
-  - `rename`/`archive`/`add_member`/`remove_member` — admin, creator, **or any
+  - `rename`/`archive`/`add_member`/`remove_member` — creator, **or any
     class member** (`check_class_member`); a teacher who is *not* a member cannot
     administer it. This means a co-teacher added to a class can rename it and
     manage its roster, but is not the owner.
-  - `delete` — admin or **creator only** (`check_class_owner`).
+  - `delete` — **creator only** (`check_class_owner`).
+- **Admin == teacher for classes (2026-12, revised).** Removed the
+  `can_administer_school` short-circuits in `check_class_owner`/
+  `check_class_member` and the admin-sees-all branch in `list_classes`. An admin
+  has **no school-wide class visibility or governance** — like a teacher, they
+  list/see/manage only classes they own or are members of, and delete only classes
+  they created. This mirrors the deck model (no admin trump). School/user
+  administration (`can_administer_school`/`can_manage_users`) stays admin-permissive
+  and is orthogonal to classes.
 - **Students are read-only:** list (their own, non-archived) classes, and view a
   class's full roster. They can perform no action.
 - **Roster privacy:** the roster (including members' `email` addresses) is
