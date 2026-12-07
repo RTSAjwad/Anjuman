@@ -16,6 +16,7 @@ import {
   eventShowNotes,
   eventShowNoteTypes,
   eventShowClasses,
+  eventShowDashboard,
   eventOpenDeck,
   eventOpenDeckOptions,
 } from "shared_types/app";
@@ -37,6 +38,8 @@ export function routeToHash(
       return "#/note-types";
     case "Classes":
       return "#/classes";
+    case "Dashboard":
+      return "#/dashboard";
     case "Study":
       return selectedDeckId === null
         ? "#/decks"
@@ -69,6 +72,9 @@ export function hashToEvent(hash: string): Event {
   }
   if (segments.length === 1 && segments[0] === "classes") {
     return eventShowClasses();
+  }
+  if (segments.length === 1 && segments[0] === "dashboard") {
+    return eventShowDashboard();
   }
   if (
     segments.length === 3 &&

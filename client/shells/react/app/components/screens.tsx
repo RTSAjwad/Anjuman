@@ -11,6 +11,7 @@ import { DeckOptionsScreen as DeckOptionsView } from "./deck-options";
 import { BrowserScreen as BrowserView } from "./browser";
 import { NoteTypesScreen as NoteTypesScreenView } from "./note-types";
 import { ClassesScreen as ClassesScreenView } from "./classes";
+import { DashboardScreen as DashboardScreenView } from "./dashboard";
 
 export function DeckListScreen() {
   const { view, update } = useCore();
@@ -72,6 +73,24 @@ export function ClassesScreen() {
       canManage={view.permissions.can_manage_classes}
       userSearch={view.user_search}
       userSearchError={view.user_search_error}
+      update={update}
+    />
+  );
+}
+
+export function DashboardScreen() {
+  const { view, update } = useCore();
+  if (view === null) return null;
+
+  return (
+    <DashboardScreenView
+      dashboard={view.dashboard}
+      classAnalytics={view.class_analytics}
+      studentDetail={view.student_detail}
+      myStats={view.my_stats}
+      error={view.analytics_error}
+      canViewDashboard={view.permissions.can_view_dashboard}
+      canViewAnalytics={view.permissions.can_view_analytics}
       update={update}
     />
   );
