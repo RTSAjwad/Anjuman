@@ -1,13 +1,16 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import type { DeckDetailView, Event, UserSearchView } from "shared_types/app"
+import type { ClassView, DeckDetailView, Event, UserSearchView } from "shared_types/app"
 import {
   eventDeckDetailRequested,
   eventDeckShare,
   eventDeckUnshare,
   eventDeckTransferOwner,
   eventUsersSearchRequested,
+  eventAddDeckToClass,
+  eventRemoveDeckFromClass,
+  eventClassesRequested,
 } from "shared_types/app"
 import { Button } from "~/components/ui/button"
 import { Input } from "~/components/ui/input"
@@ -37,6 +40,7 @@ function fullName(first: string, last: string): string {
 type Props = {
   deckId: bigint | null
   canManageDecks: boolean
+  classes: ClassView[]
   deckDetail: DeckDetailView | null
   deckDetailError: string | null
   userSearch: UserSearchView[]
@@ -49,6 +53,7 @@ type Props = {
 export function DeckCollaboratorsDialog({
   deckId,
   canManageDecks,
+  classes,
   deckDetail,
   deckDetailError,
   userSearch,
@@ -59,14 +64,19 @@ export function DeckCollaboratorsDialog({
 }: Props) {
   const [query, setQuery] = useState("")
   const [pendingOwner, setPendingOwner] = useState("")
+  const [pendingClass, setPendingClass] = useState("")
   const debounceRef = useRef<number | null>(null)
 
   // Fetch the detail whenever the dialog opens for a deck.
   useEffect(() => {
     if (open && deckId !== null) {
       update(eventDeckDetailRequested(deckId))
+      // Populate the caller's class list for the "Add to class" picker
+      // (it's otherwise only fetched when the Classes screen is shown).
+      update(eventClassesRequested())
       setQuery("")
       setPendingOwner("")
+      setPendingClass("")
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, deckId]);
@@ -83,7 +93,10 @@ export function DeckCollaboratorsDialog({
   }, [query, open, canManageDecks]);
 
   const collaborators = deckDetail?.collaborators ?? []
-  const classes = deckDetail?.classes ?? []
+  const linkedClasses = deckDetail?.classes ?? []
+  const linkedIds = new Set(linkedClasses.map((c) => String(c.id)))
+  // Classes the caller owns/should be offered, excluding ones already linked.
+  const addableClasses = classes.filter((c) => !linkedIds.has(String(c.id)))
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -144,15 +157,67 @@ export function DeckCollaboratorsDialog({
           {/* Classes */}
           <div className="flex flex-col gap-1.5">
             <Label className="text-xs text-muted-foreground">Classes</Label>
-            {classes.length === 0 ? (
+            {linkedClasses.length === 0 ? (
               <span className="text-sm text-muted-foreground">None</span>
             ) : (
               <ul className="flex flex-col gap-1">
-                {classes.map((c) => (
-                  <li key={String(c.id)} className="text-sm">{c.name}</li>
+                {linkedClasses.map((c) => (
+                  <li key={String(c.id)} className="flex items-center justify-between gap-2 text-sm">
+                    <span>{c.name}</span>
+                    {canManageDecks && deckId !== null ? (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => update(eventRemoveDeckFromClass(deckId, c.id))}
+                      >
+                        Remove
+                      </Button>
+                    ) : null}
+                  </li>
                 ))}
               </ul>
             )}
+
+            {canManageDecks && deckId !== null ? (
+              <div className="mt-1 flex gap-2">
+                <Select
+                  items={addableClasses.map((c) => ({ value: String(c.id), label: c.name }))}
+                  value={pendingClass}
+                  onValueChange={(v) => { if (v !== null) setPendingClass(v) }}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue
+                      placeholder={
+                        addableClasses.length === 0
+                          ? "All classes already linked"
+                          : "Add to class…"
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {addableClasses.map((c) => (
+                        <SelectItem key={String(c.id)} value={String(c.id)}>
+                          {c.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    if (pendingClass !== "") {
+                      update(eventAddDeckToClass(deckId, BigInt(pendingClass)))
+                      setPendingClass("")
+                    }
+                  }}
+                  disabled={pendingClass === ""}
+                >
+                  Add
+                </Button>
+              </div>
+            ) : null}
           </div>
 
           {/* Manage: share + transfer */}

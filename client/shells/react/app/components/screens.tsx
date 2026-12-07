@@ -32,6 +32,7 @@ export function DeckListScreen() {
       <DeckCollaboratorsDialog
         deckId={manageDeckId}
         canManageDecks={view?.permissions.can_manage_decks ?? false}
+        classes={view?.classes ?? []}
         deckDetail={view?.deck_detail ?? null}
         deckDetailError={view?.deck_detail_error ?? null}
         userSearch={view?.user_search ?? []}
