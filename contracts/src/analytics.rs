@@ -1,10 +1,10 @@
 //! Analytics and dashboard DTOs.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Per-student aggregate statistics.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct StudentStats {
     pub student_id: i64,
@@ -22,7 +22,7 @@ pub struct StudentStats {
 }
 
 /// A subset of student stats used for class-level rollups.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct StudentStatsWithEmail {
     pub student_id: i64,
@@ -34,7 +34,7 @@ pub struct StudentStatsWithEmail {
 }
 
 /// A single day's activity point.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DailyPoint {
     pub date: String,
@@ -44,7 +44,7 @@ pub struct DailyPoint {
 }
 
 /// A card flagged as difficult.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DifficultCard {
     pub card_id: i64,
@@ -54,7 +54,7 @@ pub struct DifficultCard {
 }
 
 /// Aggregate analytics for a class.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ClassAnalytics {
     pub class_name: String,
@@ -65,7 +65,7 @@ pub struct ClassAnalytics {
 }
 
 /// Detailed per-student analytics (with daily history).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct StudentDetail {
     pub student_id: i64,
@@ -85,7 +85,7 @@ pub struct StudentDetail {
 }
 
 /// The teacher dashboard view.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DashboardResponse {
     pub total_students: i64,
@@ -97,7 +97,7 @@ pub struct DashboardResponse {
 }
 
 /// A class as summarized on the dashboard.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ClassCard {
     pub class_id: i64,
@@ -108,7 +108,7 @@ pub struct ClassCard {
 }
 
 /// A student flagged for the teacher's attention.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AttentionStudent {
     pub student_id: i64,

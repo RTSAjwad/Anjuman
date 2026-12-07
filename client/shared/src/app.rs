@@ -16,6 +16,10 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, Permissions, UserResponse};
+use anjuman_contracts::analytics::{
+    AttentionStudent, ClassAnalytics, ClassCard, DailyPoint, DashboardResponse, DifficultCard,
+    StudentDetail, StudentStats, StudentStatsWithEmail,
+};
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
 };
@@ -85,6 +89,7 @@ pub enum CurrentRoute {
     DeckOptions,
     NoteTypes,
     Classes,
+    Dashboard,
 }
 
 /// The entire application state.
@@ -176,6 +181,19 @@ pub struct Model {
     pub selected_class: Option<RosterResponse>,
     /// A human-readable error from the last class request, if any.
     pub class_error: Option<String>,
+    /// The teacher/admin dashboard (from `GET /dashboard`), if loaded.
+    pub dashboard: Option<DashboardResponse>,
+    /// The caller's own aggregate stats (from `GET /analytics/me`), if loaded.
+    pub my_stats: Option<StudentStats>,
+    /// The caller's daily breakdown (from `GET /analytics/me/daily`), if loaded.
+    pub my_daily: Vec<DailyPoint>,
+    /// Aggregate analytics for the class being inspected
+    /// (`GET /analytics/classes/{id}`), if loaded.
+    pub class_analytics: Option<ClassAnalytics>,
+    /// Per-student detail (`GET /analytics/classes/{id}/students/{student_id}`).
+    pub student_detail: Option<StudentDetail>,
+    /// A human-readable error from the last dashboard/analytics request, if any.
+    pub analytics_error: Option<String>,
     /// The notes browser result set (from `GET /notes`).
     pub notes: Vec<NoteResponse>,
     /// Notes page info (page/per-page/total).
@@ -569,6 +587,26 @@ pub enum Event {
     ShowNoteTypes,
     /// Navigate to the classes screen (top-level nav — clears any open deck).
     ShowClasses,
+    /// Navigate to the dashboard screen (top-level nav — clears any open deck).
+    ShowDashboard,
+
+    // --- Dashboard / analytics (teacher/admin) ---
+
+    /// Fetch the teacher dashboard (`GET /dashboard`).
+    DashboardRequested,
+    /// Fetch the caller's own aggregate stats (`GET /analytics/me`).
+    MyStatsRequested,
+    /// Fetch the caller's daily breakdown (`GET /analytics/me/daily`).
+    MyDailyRequested,
+    /// Fetch aggregate analytics for a class (`GET /analytics/classes/{id}`).
+    ClassAnalyticsRequested {
+        class_id: i64,
+    },
+    /// Fetch per-student detail (`GET /analytics/classes/{id}/students/{student_id}`).
+    StudentDetailRequested {
+        class_id: i64,
+        student_id: i64,
+    },
 
     // --- Core-local completion events (never cross the FFI boundary) ---
 
@@ -766,6 +804,26 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    DashboardResult(#[facet(opaque)] crux_http::Result<crux_http::Response<DashboardResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    MyStatsResult(#[facet(opaque)] crux_http::Result<crux_http::Response<StudentStats>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    MyDailyResult(#[facet(opaque)] crux_http::Result<crux_http::Response<Vec<DailyPoint>>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ClassAnalyticsResult(#[facet(opaque)] crux_http::Result<crux_http::Response<ClassAnalytics>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    StudentDetailResult(#[facet(opaque)] crux_http::Result<crux_http::Response<StudentDetail>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
     NotesResult(#[facet(opaque)] crux_http::Result<crux_http::Response<NoteBrowserPage>>),
 
     #[serde(skip)]
@@ -958,6 +1016,18 @@ pub struct ViewModel {
     pub selected_class: Option<RosterView>,
     /// A human-readable error from the last class request, if any.
     pub class_error: Option<String>,
+    /// The teacher dashboard (for the dashboard screen), if loaded.
+    pub dashboard: Option<DashboardView>,
+    /// The caller's own aggregate stats, if loaded.
+    pub my_stats: Option<StudentStatsView>,
+    /// The caller's daily breakdown.
+    pub my_daily: Vec<DailyPointView>,
+    /// Aggregate analytics for the class being inspected, if loaded.
+    pub class_analytics: Option<ClassAnalyticsView>,
+    /// Per-student detail, if loaded.
+    pub student_detail: Option<StudentDetailView>,
+    /// A human-readable error from the last dashboard/analytics request, if any.
+    pub analytics_error: Option<String>,
     /// The notes browser results to render (US-4.13).
     pub notes: Vec<NoteView>,
     /// Notes page info.
@@ -1588,6 +1658,241 @@ impl RosterView {
     }
 }
 
+/// A student flagged on the dashboard (Facet mirror of `AttentionStudent`);
+/// `last_active` is a pre-formatted `%Y-%m-%d %H:%M` string (or `None`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct AttentionStudentView {
+    pub student_id: i64,
+    pub email: String,
+    pub reason: String,
+    pub last_active: Option<String>,
+    pub retention: f64,
+    pub class_name: String,
+}
+
+impl From<&AttentionStudent> for AttentionStudentView {
+    fn from(a: &AttentionStudent) -> Self {
+        AttentionStudentView {
+            student_id: a.student_id,
+            email: a.email.clone(),
+            reason: a.reason.clone(),
+            last_active: a.last_active.map(|dt| dt.format("%Y-%m-%d %H:%M").to_string()),
+            retention: a.retention,
+            class_name: a.class_name.clone(),
+        }
+    }
+}
+
+/// A class summarized on the dashboard (Facet mirror of `ClassCard`);
+/// `last_activity` is a pre-formatted string.
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct ClassCardView {
+    pub class_id: i64,
+    pub name: String,
+    pub student_count: i64,
+    pub avg_retention: f64,
+    pub last_activity: Option<String>,
+}
+
+impl From<&ClassCard> for ClassCardView {
+    fn from(c: &ClassCard) -> Self {
+        ClassCardView {
+            class_id: c.class_id,
+            name: c.name.clone(),
+            student_count: c.student_count,
+            avg_retention: c.avg_retention,
+            last_activity: c.last_activity.map(|dt| dt.format("%Y-%m-%d %H:%M").to_string()),
+        }
+    }
+}
+
+/// The teacher dashboard (Facet mirror of `DashboardResponse`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct DashboardView {
+    pub total_students: i64,
+    pub active_classes: i64,
+    pub reviews_today: i64,
+    pub average_retention: f64,
+    pub classes: Vec<ClassCardView>,
+    pub attention_needed: Vec<AttentionStudentView>,
+}
+
+impl From<&DashboardResponse> for DashboardView {
+    fn from(d: &DashboardResponse) -> Self {
+        DashboardView {
+            total_students: d.total_students,
+            active_classes: d.active_classes,
+            reviews_today: d.reviews_today,
+            average_retention: d.average_retention,
+            classes: d.classes.iter().map(ClassCardView::from).collect(),
+            attention_needed: d.attention_needed.iter().map(AttentionStudentView::from).collect(),
+        }
+    }
+}
+
+/// The caller's own aggregate stats (Facet mirror of `StudentStats`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct StudentStatsView {
+    pub student_id: i64,
+    pub total_reviews: i64,
+    pub reviews_today: i64,
+    pub retention_rate: f64,
+    pub average_rating: f64,
+    pub cards_total: i64,
+    pub cards_mastered: i64,
+    pub cards_learning: i64,
+    pub cards_struggling: i64,
+    pub study_streak_days: i64,
+    pub time_spent_today_seconds: i64,
+    pub sessions_this_week: i64,
+}
+
+impl From<&StudentStats> for StudentStatsView {
+    fn from(s: &StudentStats) -> Self {
+        StudentStatsView {
+            student_id: s.student_id,
+            total_reviews: s.total_reviews,
+            reviews_today: s.reviews_today,
+            retention_rate: s.retention_rate,
+            average_rating: s.average_rating,
+            cards_total: s.cards_total,
+            cards_mastered: s.cards_mastered,
+            cards_learning: s.cards_learning,
+            cards_struggling: s.cards_struggling,
+            study_streak_days: s.study_streak_days,
+            time_spent_today_seconds: s.time_spent_today_seconds,
+            sessions_this_week: s.sessions_this_week,
+        }
+    }
+}
+
+/// A single day's activity (Facet mirror of `DailyPoint`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct DailyPointView {
+    pub date: String,
+    pub reviews: i64,
+    pub avg_rating: f64,
+    pub avg_time_ms: f64,
+}
+
+impl From<&DailyPoint> for DailyPointView {
+    fn from(d: &DailyPoint) -> Self {
+        DailyPointView {
+            date: d.date.clone(),
+            reviews: d.reviews,
+            avg_rating: d.avg_rating,
+            avg_time_ms: d.avg_time_ms,
+        }
+    }
+}
+
+/// A card flagged as difficult (Facet mirror of `DifficultCard`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct DifficultCardView {
+    pub card_id: i64,
+    pub front: String,
+    pub avg_rating: f64,
+    pub total_reviews: i64,
+}
+
+impl From<&DifficultCard> for DifficultCardView {
+    fn from(d: &DifficultCard) -> Self {
+        DifficultCardView {
+            card_id: d.card_id,
+            front: d.front.clone(),
+            avg_rating: d.avg_rating,
+            total_reviews: d.total_reviews,
+        }
+    }
+}
+
+/// A student rollup in class analytics (Facet mirror of `StudentStatsWithEmail`);
+/// `last_active` is a pre-formatted string.
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct StudentStatsWithEmailView {
+    pub student_id: i64,
+    pub email: String,
+    pub total_reviews: i64,
+    pub retention_rate: f64,
+    pub cards_mastered: i64,
+    pub last_active: Option<String>,
+}
+
+impl From<&StudentStatsWithEmail> for StudentStatsWithEmailView {
+    fn from(s: &StudentStatsWithEmail) -> Self {
+        StudentStatsWithEmailView {
+            student_id: s.student_id,
+            email: s.email.clone(),
+            total_reviews: s.total_reviews,
+            retention_rate: s.retention_rate,
+            cards_mastered: s.cards_mastered,
+            last_active: s.last_active.map(|dt| dt.format("%Y-%m-%d %H:%M").to_string()),
+        }
+    }
+}
+
+/// Aggregate analytics for a class (Facet mirror of `ClassAnalytics`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct ClassAnalyticsView {
+    pub class_name: String,
+    pub students_enrolled: i64,
+    pub average_retention: f64,
+    pub most_difficult_cards: Vec<DifficultCardView>,
+    pub students: Vec<StudentStatsWithEmailView>,
+}
+
+impl From<&ClassAnalytics> for ClassAnalyticsView {
+    fn from(c: &ClassAnalytics) -> Self {
+        ClassAnalyticsView {
+            class_name: c.class_name.clone(),
+            students_enrolled: c.students_enrolled,
+            average_retention: c.average_retention,
+            most_difficult_cards: c.most_difficult_cards.iter().map(DifficultCardView::from).collect(),
+            students: c.students.iter().map(StudentStatsWithEmailView::from).collect(),
+        }
+    }
+}
+
+/// Per-student detail (Facet mirror of `StudentDetail`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct StudentDetailView {
+    pub student_id: i64,
+    pub email: String,
+    pub total_reviews: i64,
+    pub reviews_today: i64,
+    pub retention_rate: f64,
+    pub average_rating: f64,
+    pub cards_total: i64,
+    pub cards_mastered: i64,
+    pub cards_learning: i64,
+    pub cards_struggling: i64,
+    pub study_streak_days: i64,
+    pub time_spent_today_seconds: i64,
+    pub sessions_this_week: i64,
+    pub daily: Vec<DailyPointView>,
+}
+
+impl From<&StudentDetail> for StudentDetailView {
+    fn from(s: &StudentDetail) -> Self {
+        StudentDetailView {
+            student_id: s.student_id,
+            email: s.email.clone(),
+            total_reviews: s.total_reviews,
+            reviews_today: s.reviews_today,
+            retention_rate: s.retention_rate,
+            average_rating: s.average_rating,
+            cards_total: s.cards_total,
+            cards_mastered: s.cards_mastered,
+            cards_learning: s.cards_learning,
+            cards_struggling: s.cards_struggling,
+            study_streak_days: s.study_streak_days,
+            time_spent_today_seconds: s.time_spent_today_seconds,
+            sessions_this_week: s.sessions_this_week,
+            daily: s.daily.iter().map(DailyPointView::from).collect(),
+        }
+    }
+}
+
 /// Build the nested deck tree from the flat `GET /decks` response.
 ///
 /// Children are attached to their parent by `parent_id` (decks whose
@@ -2180,6 +2485,12 @@ impl crux_core::App for Anjuman {
                 model.classes.clear();
                 model.selected_class = None;
                 model.class_error = None;
+                model.dashboard = None;
+                model.my_stats = None;
+                model.my_daily.clear();
+                model.class_analytics = None;
+                model.student_detail = None;
+                model.analytics_error = None;
                 model.route = CurrentRoute::DeckList;
                 let clear = crux_kv::KeyValue::delete(TOKEN_KEY).then_send(Event::TokenDeleted);
                 render::render().and(clear)
@@ -2261,6 +2572,14 @@ impl crux_core::App for Anjuman {
                 model.class_error = None;
                 model.selected_class = None;
                 render::render().and(Command::event(Event::ClassesRequested))
+            }
+
+            Event::ShowDashboard => {
+                // Top-level nav: leave any open deck and open the dashboard screen.
+                clear_deck_selection(model);
+                model.route = CurrentRoute::Dashboard;
+                model.analytics_error = None;
+                render::render().and(Command::event(Event::DashboardRequested))
             }
 
             Event::DeckOptionsRequested { deck_id } => {
@@ -2991,6 +3310,133 @@ impl crux_core::App for Anjuman {
 
             Event::ClassMemberRemoved(Err(e)) => {
                 model.class_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::DashboardRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.analytics_error = None;
+                Http::get(format!("{API_URL}/dashboard"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::DashboardResult)
+            }
+
+            Event::DashboardResult(Ok(mut response)) => {
+                model.dashboard = Some(response.take_body().expect("dashboard has a body"));
+                model.analytics_error = None;
+                render::render()
+            }
+
+            Event::DashboardResult(Err(e)) => {
+                model.analytics_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::MyStatsRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.analytics_error = None;
+                Http::get(format!("{API_URL}/analytics/me"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::MyStatsResult)
+            }
+
+            Event::MyStatsResult(Ok(mut response)) => {
+                model.my_stats = Some(response.take_body().expect("stats has a body"));
+                model.analytics_error = None;
+                render::render()
+            }
+
+            Event::MyStatsResult(Err(e)) => {
+                model.analytics_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::MyDailyRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.analytics_error = None;
+                Http::get(format!("{API_URL}/analytics/me/daily"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::MyDailyResult)
+            }
+
+            Event::MyDailyResult(Ok(mut response)) => {
+                model.my_daily = response.take_body().expect("daily has a body");
+                model.analytics_error = None;
+                render::render()
+            }
+
+            Event::MyDailyResult(Err(e)) => {
+                model.analytics_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ClassAnalyticsRequested { class_id } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.analytics_error = None;
+                Http::get(format!("{API_URL}/analytics/classes/{class_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ClassAnalyticsResult)
+            }
+
+            Event::ClassAnalyticsResult(Ok(mut response)) => {
+                model.class_analytics =
+                    Some(response.take_body().expect("class analytics has a body"));
+                model.analytics_error = None;
+                render::render()
+            }
+
+            Event::ClassAnalyticsResult(Err(e)) => {
+                model.analytics_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::StudentDetailRequested {
+                class_id,
+                student_id,
+            } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.analytics_error = None;
+                Http::get(format!(
+                    "{API_URL}/analytics/classes/{class_id}/students/{student_id}"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .expect_json()
+                .build()
+                .then_send(Event::StudentDetailResult)
+            }
+
+            Event::StudentDetailResult(Ok(mut response)) => {
+                model.student_detail =
+                    Some(response.take_body().expect("student detail has a body"));
+                model.analytics_error = None;
+                render::render()
+            }
+
+            Event::StudentDetailResult(Err(e)) => {
+                model.analytics_error = Some(e.to_string());
                 render::render()
             }
 
@@ -4328,6 +4774,12 @@ impl crux_core::App for Anjuman {
                     .as_ref()
                     .map(|r| RosterView::with_can_delete(r, Some(user.id))),
                 class_error: model.class_error.clone(),
+                dashboard: model.dashboard.as_ref().map(DashboardView::from),
+                my_stats: model.my_stats.as_ref().map(StudentStatsView::from),
+                my_daily: model.my_daily.iter().map(DailyPointView::from).collect(),
+                class_analytics: model.class_analytics.as_ref().map(ClassAnalyticsView::from),
+                student_detail: model.student_detail.as_ref().map(StudentDetailView::from),
+                analytics_error: model.analytics_error.clone(),
                 notes: model.notes.iter().map(NoteView::from).collect(),
                 notes_page: model.notes_page,
                 notes_per_page: model.notes_per_page,
@@ -4377,6 +4829,12 @@ impl crux_core::App for Anjuman {
                 classes: Vec::new(),
                 selected_class: None,
                 class_error: None,
+                dashboard: None,
+                my_stats: None,
+                my_daily: Vec::new(),
+                class_analytics: None,
+                student_detail: None,
+                analytics_error: None,
                 notes: Vec::new(),
                 notes_page: 1,
                 notes_per_page: 50,
@@ -4836,6 +5294,93 @@ mod tests {
         RosterResponse {
             detail: class_response(id, name),
             members: vec![member(2, "s@b.c")],
+        }
+    }
+
+    fn dashboard() -> DashboardResponse {
+        DashboardResponse {
+            total_students: 12,
+            active_classes: 2,
+            reviews_today: 34,
+            average_retention: 0.91,
+            classes: vec![ClassCard {
+                class_id: 1,
+                name: "Bio".to_string(),
+                student_count: 8,
+                avg_retention: 0.9,
+                last_activity: Some(Utc::now()),
+            }],
+            attention_needed: vec![AttentionStudent {
+                student_id: 9,
+                email: "s@b.c".to_string(),
+                reason: "inactive_7d".to_string(),
+                last_active: None,
+                retention: 0.4,
+                class_name: "Bio".to_string(),
+            }],
+        }
+    }
+
+    fn student_stats() -> StudentStats {
+        StudentStats {
+            student_id: 1,
+            total_reviews: 100,
+            reviews_today: 5,
+            retention_rate: 0.9,
+            average_rating: 3.5,
+            cards_total: 50,
+            cards_mastered: 10,
+            cards_learning: 30,
+            cards_struggling: 10,
+            study_streak_days: 7,
+            time_spent_today_seconds: 900,
+            sessions_this_week: 12,
+        }
+    }
+
+    fn class_analytics() -> ClassAnalytics {
+        ClassAnalytics {
+            class_name: "Bio".to_string(),
+            students_enrolled: 8,
+            average_retention: 0.9,
+            most_difficult_cards: vec![DifficultCard {
+                card_id: 3,
+                front: "mitochondria".to_string(),
+                avg_rating: 1.5,
+                total_reviews: 10,
+            }],
+            students: vec![StudentStatsWithEmail {
+                student_id: 9,
+                email: "s@b.c".to_string(),
+                total_reviews: 40,
+                retention_rate: 0.7,
+                cards_mastered: 5,
+                last_active: None,
+            }],
+        }
+    }
+
+    fn student_detail() -> StudentDetail {
+        StudentDetail {
+            student_id: 9,
+            email: "s@b.c".to_string(),
+            total_reviews: 40,
+            reviews_today: 2,
+            retention_rate: 0.7,
+            average_rating: 3.2,
+            cards_total: 20,
+            cards_mastered: 5,
+            cards_learning: 10,
+            cards_struggling: 5,
+            study_streak_days: 3,
+            time_spent_today_seconds: 300,
+            sessions_this_week: 4,
+            daily: vec![DailyPoint {
+                date: "2026-12-07".to_string(),
+                reviews: 10,
+                avg_rating: 3.5,
+                avg_time_ms: 3000.0,
+            }],
         }
     }
 
@@ -8301,6 +8846,160 @@ mod tests {
             events.iter().any(|e| matches!(e, Event::ClassRosterRequested { .. })),
             "should re-fetch roster, got {events:?}"
         );
+    }
+
+    // --------------------------------------------------------------------
+    // US-4.15b — dashboard + analytics
+    // --------------------------------------------------------------------
+
+    /// `DashboardRequested` emits `GET /dashboard` with the bearer header.
+    #[test]
+    fn dashboard_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::DashboardRequested, &mut model);
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "GET");
+                assert_eq!(req.operation.url.as_str(), "http://127.0.0.1:3000/dashboard");
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `DashboardResult(Ok)` populates `view.dashboard`.
+    #[test]
+    fn dashboard_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(dashboard()).build();
+        let _ = update(Event::DashboardResult(Ok(response)), &mut model);
+
+        let vm = Anjuman.view(&model);
+        let d = vm.dashboard.expect("dashboard");
+        assert_eq!(d.total_students, 12);
+        assert_eq!(d.classes.len(), 1);
+        assert_eq!(d.attention_needed.len(), 1);
+        assert_eq!(d.attention_needed[0].reason, "inactive_7d");
+    }
+
+    /// `MyStatsRequested` emits `GET /analytics/me`; `MyStatsResult(Ok)` populates
+    /// `view.my_stats`.
+    #[test]
+    fn my_stats_requested_emits_get_and_result_populates_view() {
+        let mut model = authenticated_model();
+        let effects = update(Event::MyStatsRequested, &mut model);
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "GET");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/analytics/me"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+
+        let response = ResponseBuilder::ok().body(student_stats()).build();
+        let _ = update(Event::MyStatsResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let s = vm.my_stats.expect("my_stats");
+        assert_eq!(s.total_reviews, 100);
+        assert_eq!(s.retention_rate, 0.9);
+    }
+
+    /// `MyDailyRequested` emits `GET /analytics/me/daily`; `MyDailyResult(Ok)`
+    /// populates `view.my_daily`.
+    #[test]
+    fn my_daily_result_populates_view() {
+        let mut model = authenticated_model();
+        let effects = update(Event::MyDailyRequested, &mut model);
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/analytics/me/daily"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+
+        let response = ResponseBuilder::ok()
+            .body(vec![DailyPoint {
+                date: "2026-12-07".to_string(),
+                reviews: 10,
+                avg_rating: 3.5,
+                avg_time_ms: 3000.0,
+            }])
+            .build();
+        let _ = update(Event::MyDailyResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        assert_eq!(vm.my_daily.len(), 1);
+        assert_eq!(vm.my_daily[0].date, "2026-12-07");
+    }
+
+    /// `ClassAnalyticsRequested` emits `GET /analytics/classes/{id}`;
+    /// `ClassAnalyticsResult(Ok)` populates `view.class_analytics`.
+    #[test]
+    fn class_analytics_result_populates_view() {
+        let mut model = authenticated_model();
+        let effects = update(Event::ClassAnalyticsRequested { class_id: 7 }, &mut model);
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/analytics/classes/7"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+
+        let response = ResponseBuilder::ok().body(class_analytics()).build();
+        let _ = update(Event::ClassAnalyticsResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let c = vm.class_analytics.expect("class_analytics");
+        assert_eq!(c.class_name, "Bio");
+        assert_eq!(c.most_difficult_cards.len(), 1);
+        assert_eq!(c.students.len(), 1);
+    }
+
+    /// `StudentDetailRequested` emits `GET /analytics/classes/{id}/students/{sid}`;
+    /// `StudentDetailResult(Ok)` populates `view.student_detail`.
+    #[test]
+    fn student_detail_result_populates_view() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::StudentDetailRequested {
+                class_id: 7,
+                student_id: 9,
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/analytics/classes/7/students/9"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+
+        let response = ResponseBuilder::ok().body(student_detail()).build();
+        let _ = update(Event::StudentDetailResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let s = vm.student_detail.expect("student_detail");
+        assert_eq!(s.student_id, 9);
+        assert_eq!(s.daily.len(), 1);
+    }
+
+    /// An analytics `Err` surfaces into `view.analytics_error`.
+    #[test]
+    fn analytics_error_surfaces() {
+        let mut model = authenticated_model();
+        let err = crux_http::testing::rejection::<DashboardResponse>(403, "forbidden").unwrap_err();
+        let _ = update(Event::DashboardResult(Err(err)), &mut model);
+        let vm = Anjuman.view(&model);
+        assert!(vm.analytics_error.is_some());
     }
 
     // --------------------------------------------------------------------

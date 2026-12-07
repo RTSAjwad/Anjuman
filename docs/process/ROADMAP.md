@@ -861,7 +861,8 @@ injected `HttpResponse`s, never a running server).
       shell injection + dark-mode inversion pending); deck authorization
       predicate is US-4.7 (done) and teacher/admin study + real counts is
       US-4.8 (done). Cards browser is US-4.12; notes browser US-4.13; tagging UI
-      US-4.14; classes/dashboard US-4.15; user admin US-4.16.
+      US-4.14; classes/dashboard US-4.15 + US-4.15b (dashboard/analytics);
+      user admin US-4.16.
 - [ ] **Card styling parity (Anki-faithful)** — extends US-4.6, which delivered
       the plumbing (note-type `styling` column + contracts + `StudyCard.styling`
       + `StudyCardView` + seeded default `.card` rule) and recorded the dark-mode
@@ -2180,7 +2181,7 @@ The server exposes the full `/classes` surface, plus `/dashboard` and
 `/analytics`. Gate on `vm.permissions.can_manage_classes`
 / `can_view_dashboard` / `can_view_analytics`.
 
-**Status — class CRUD + roster done (core + server); dashboard/analytics deferred.**
+**Status — class CRUD + roster done (core + server); dashboard/analytics deferred to US-4.15b.**
 The server class surface is complete and the core (`client/shared`) surface is
 implemented and tested: `ShowClasses` → `CurrentRoute::Classes`, `ClassView`/
 `MemberView`/`RosterView`, and events `ClassesRequested`, `ClassRosterRequested`,
@@ -2188,9 +2189,8 @@ implemented and tested: `ShowClasses` → `CurrentRoute::Classes`, `ClassView`/
 `ClassAddMember`, `ClassRemoveMember`. The class-governance authorization is
 **no admin trump** (admins behave as teachers — see the stage 9 settled
 decision and `server/tests/classes.rs`). Shell rendering is pending (see
-`docs/client/CARVEOUT_CLASSES.md`). Dashboard + analytics were **deferred** —
-scope for this stage is CRUD + roster only; dashboard/analytics are split into a
-later story (not yet written).
+`docs/client/CARVEOUT_CLASSES.md`). Dashboard + analytics are split into
+**US-4.15b** (the follow-up story below).
 
 **Acceptance criteria (class CRUD + roster — done)**
 
@@ -2204,18 +2204,66 @@ later story (not yet written).
       reserved-word rename is in `45d05d6`).
 - [x] Each criterion has a `shared` test named after it.
 
-**Acceptance criteria (deferred — dashboard/analytics)**
-
-- [ ] `Event::DashboardRequested` / `AnalyticsRequested` emit `GET /dashboard` /
-      `GET /analytics/me`; results populate their views.
-- [ ] Each criterion has a `shared` test named after it.
-
 **Shell contract**
 
 - [ ] Render the classes list/roster, gated on the permissions object; forward
-      the events. (Dashboard/analytics pending the deferred story.)
+      the events.
 
 ---
+
+### US-4.15b — Dashboard + analytics (teacher/admin view of progress)
+
+**As** a signed-in teacher/admin,
+**I want** a dashboard of my classes' activity (enrolled students, retention,
+recent activity, students needing attention) plus per-class and per-student
+analytics,
+**so that** I can see my school's groups and their progress.
+
+**Background**
+
+The server already implements the full surface (no server work needed):
+`GET /dashboard`, `GET /analytics/me`, `GET /analytics/me/daily`,
+`GET /analytics/classes/{id}`, and
+`GET /analytics/classes/{id}/students/{student_id}`. The core has **no events**
+for any of them, and the contracts analytics DTOs are `Serialize`-only (server
+→ client) and carry `chrono::DateTime<Utc>` fields, so they need `Deserialize`
+and Facet mirror view types (dates pre-formatted to strings). Split out of
+US-4.15 (CRUD + roster shipped; dashboard/analytics deferred).
+
+**Scope decision (recorded):** this story delivers the **core surface + shell
+contract only** (events, view model fields, mirror types, tests). The shell
+renders the screens in a follow-up carve-out, same as US-4.15.
+
+**Contracts (prereq):** add `Deserialize` to every DTO in
+`contracts/src/analytics.rs` (`StudentStats`, `StudentStatsWithEmail`,
+`DailyPoint`, `DifficultCard`, `ClassAnalytics`, `StudentDetail`,
+`DashboardResponse`, `ClassCard`, `AttentionStudent`). They are read-only
+responses, so `Serialize` (already present) + `Deserialize` is the correct pair.
+
+**Core surface (add in `client/shared/src/app.rs`; each criterion → test)**
+
+- [ ] `Event::DashboardRequested` emits `GET /dashboard`; `DashboardResult(Ok)`
+      populates `view.dashboard`.
+- [ ] `Event::MyStatsRequested` emits `GET /analytics/me`; `MyStatsResult(Ok)`
+      populates `view.my_stats`.
+- [ ] `Event::MyDailyRequested` emits `GET /analytics/me/daily`;
+      `MyDailyResult(Ok)` populates `view.my_daily`.
+- [ ] `Event::ClassAnalyticsRequested { class_id }` emits
+      `GET /analytics/classes/{id}`; `ClassAnalyticsResult(Ok)` populates
+      `view.class_analytics`.
+- [ ] `Event::StudentDetailRequested { class_id, student_id }` emits
+      `GET /analytics/classes/{id}/students/{student_id}`;
+      `StudentDetailResult(Ok)` populates `view.student_detail`.
+- [ ] Each result carries a mirror type (Facet, dates pre-formatted), and an
+      `Err` sets an analytics error field (`analytics_error`). No `DateTime`/
+      `UserRole` leaks into the `ViewModel`.
+
+**Shell contract**
+
+- [ ] Render the dashboard (summary stats + per-class cards + attention list)
+      and a drill-down into class/student analytics, gated on
+      `vm.permissions.can_view_dashboard` / `can_view_analytics`; forward the
+      events.
 
 ### US-4.16 — User administration (admin only)
 
