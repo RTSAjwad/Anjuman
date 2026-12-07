@@ -37,13 +37,12 @@ type ScreenProps = {
   selected: RosterView | null
   error: string | null
   canManage: boolean
-  canAdminister: boolean
   userSearch: UserSearchView[]
   userSearchError: string | null
   update: (e: Event) => void
 }
 
-export function ClassesScreen({ classes, selected, error, canManage, canAdminister, userSearch, userSearchError, update }: ScreenProps) {
+export function ClassesScreen({ classes, selected, error, canManage, userSearch, userSearchError, update }: ScreenProps) {
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
       <aside className="w-64 shrink-0 overflow-y-auto border-r p-3">
@@ -74,7 +73,6 @@ export function ClassesScreen({ classes, selected, error, canManage, canAdminist
             key={String(selected.info.id)}
             roster={selected}
             canManage={canManage}
-            canAdminister={canAdminister}
             userSearch={userSearch}
             userSearchError={userSearchError}
             update={update}
@@ -87,10 +85,9 @@ export function ClassesScreen({ classes, selected, error, canManage, canAdminist
   )
 }
 
-function RosterPanel({ roster, canManage, canAdminister, userSearch, userSearchError, update }: {
+function RosterPanel({ roster, canManage, userSearch, userSearchError, update }: {
   roster: RosterView
   canManage: boolean
-  canAdminister: boolean
   userSearch: UserSearchView[]
   userSearchError: string | null
   update: (e: Event) => void
@@ -135,7 +132,9 @@ function RosterPanel({ roster, canManage, canAdminister, userSearch, userSearchE
               {roster.info.archived ? "Unarchive" : "Archive"}
             </Button>
             <Button variant="outline" size="sm" onClick={() => setAddOpen(true)}>Add member</Button>
-            <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>Delete</Button>
+            {roster.can_delete ? (
+              <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>Delete</Button>
+            ) : null}
           </div>
         ) : null}
       </div>

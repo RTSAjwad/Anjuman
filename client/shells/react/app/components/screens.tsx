@@ -69,7 +69,6 @@ export function ClassesScreen() {
       selected={view.selected_class}
       error={view.class_error}
       canManage={view.permissions.can_manage_classes}
-      canAdminister={view.permissions.can_administer_school}
       userSearch={view.user_search}
       userSearchError={view.user_search_error}
       update={update}
