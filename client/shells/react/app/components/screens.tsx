@@ -10,6 +10,7 @@ import { StudyScreen as StudyScreenView } from "./study";
 import { DeckOptionsScreen as DeckOptionsView } from "./deck-options";
 import { BrowserScreen as BrowserView } from "./browser";
 import { NoteTypesScreen as NoteTypesScreenView } from "./note-types";
+import { ClassesScreen as ClassesScreenView } from "./classes";
 
 export function DeckListScreen() {
   const { view, update } = useCore();
@@ -53,6 +54,24 @@ export function NoteTypesScreen() {
       selected={view.selected_note_type}
       error={view.note_types_error}
       canManage={view.permissions.can_manage_note_types}
+      update={update}
+    />
+  );
+}
+
+export function ClassesScreen() {
+  const { view, update } = useCore();
+  if (view === null) return null;
+
+  return (
+    <ClassesScreenView
+      classes={view.classes}
+      selected={view.selected_class}
+      error={view.class_error}
+      canManage={view.permissions.can_manage_classes}
+      canAdminister={view.permissions.can_administer_school}
+      userSearch={view.user_search}
+      userSearchError={view.user_search_error}
       update={update}
     />
   );

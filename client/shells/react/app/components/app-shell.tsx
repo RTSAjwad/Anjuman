@@ -7,6 +7,7 @@ import {
   eventShowCards,
   eventShowNotes,
   eventShowNoteTypes,
+  eventShowClasses,
   eventNoteDetailRequested,
 } from "shared_types/app";
 import {
@@ -42,13 +43,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
-import { LibraryIcon, TableIcon, NotebookPenIcon, LogOutIcon } from "lucide-react";
+import { LibraryIcon, TableIcon, NotebookPenIcon, UsersIcon, LogOutIcon } from "lucide-react";
 import {
   DeckListScreen,
   StudyScreen,
   DeckOptionsScreen,
   BrowserScreen,
   NoteTypesScreen,
+  ClassesScreen,
 } from "./screens";
 import { CardActions, NoteActions } from "./browser";
 import { AddNoteDialog } from "./add-note-dialog";
@@ -86,6 +88,7 @@ function ShellView({ view, update }: { view: ViewModel; update: (e: Event) => vo
   const canManageTags = view.permissions.can_manage_tags;
   const canManageDecks = view.permissions.can_manage_decks;
   const canManageNoteTypes = view.permissions.can_manage_note_types;
+  const canManageClasses = view.permissions.can_manage_classes;
   const hasUnusedTags = view.has_unused_tags;
   const authenticated = view.authenticated;
 
@@ -167,9 +170,11 @@ function ShellView({ view, update }: { view: ViewModel; update: (e: Event) => vo
         route={route}
         canManageNotes={canManageNotes}
         canManageNoteTypes={canManageNoteTypes}
+        canManageClasses={canManageClasses}
         onShowDeckList={() => update(eventShowDeckList())}
         onShowCards={() => update(eventShowCards())}
         onShowNoteTypes={() => update(eventShowNoteTypes())}
+        onShowClasses={() => update(eventShowClasses())}
         onLogout={() => update(eventLogout())}
       />
       <SidebarInset className="min-w-0 flex-1">
@@ -239,6 +244,14 @@ function ShellView({ view, update }: { view: ViewModel; update: (e: Event) => vo
                 </BreadcrumbItem>
               </BreadcrumbList>
             </Breadcrumb>
+          ) : route === "Classes" ? (
+            <Breadcrumb>
+              <BreadcrumbList>
+                <BreadcrumbItem>
+                  <BreadcrumbPage>Classes</BreadcrumbPage>
+                </BreadcrumbItem>
+              </BreadcrumbList>
+            </Breadcrumb>
           ) : (
             <DeckBreadcrumb
               decks={view.decks}
@@ -272,9 +285,11 @@ function AppSidebar({
   route,
   canManageNotes,
   canManageNoteTypes,
+  canManageClasses,
   onShowDeckList,
   onShowCards,
   onShowNoteTypes,
+  onShowClasses,
   onLogout,
 }: {
   displayName: string;
@@ -282,9 +297,11 @@ function AppSidebar({
   route: string;
   canManageNotes: boolean;
   canManageNoteTypes: boolean;
+  canManageClasses: boolean;
   onShowDeckList: () => void;
   onShowCards: () => void;
   onShowNoteTypes: () => void;
+  onShowClasses: () => void;
   onLogout: () => void;
 }) {
   return (
@@ -325,6 +342,16 @@ function AppSidebar({
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ) : null}
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  onClick={onShowClasses}
+                  isActive={route === "Classes"}
+                  tooltip="Classes"
+                >
+                  <UsersIcon />
+                  <span>Classes</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -429,6 +456,8 @@ function Screen({ route }: { route: string }) {
       return <DeckOptionsScreen />;
     case "NoteTypes":
       return <NoteTypesScreen />;
+    case "Classes":
+      return <ClassesScreen />;
     default:
       return <DeckListScreen />;
   }
