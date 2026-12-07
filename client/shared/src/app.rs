@@ -1545,13 +1545,27 @@ impl From<&MemberResponse> for MemberView {
 pub struct RosterView {
     pub info: ClassView,
     pub members: Vec<MemberView>,
+    /// The caller may delete this class (they are its creator). The server only
+    /// permits the creator to delete a class (no admin trump); the shell gates
+    /// its "Delete" affordance on this flag.
+    pub can_delete: bool,
 }
 
 impl From<&RosterResponse> for RosterView {
     fn from(r: &RosterResponse) -> Self {
+        RosterView::with_can_delete(r, None)
+    }
+}
+
+impl RosterView {
+    /// Build a `RosterView`, resolving `can_delete` from whether the given
+    /// caller id is the class's creator. When `current_user_id` is `None` (no
+    /// authenticated user), `can_delete` is `false`.
+    pub fn with_can_delete(r: &RosterResponse, current_user_id: Option<i64>) -> Self {
         RosterView {
             info: ClassView::from(&r.detail),
             members: r.members.iter().map(MemberView::from).collect(),
+            can_delete: current_user_id.is_some_and(|id| id == r.detail.created_by),
         }
     }
 }
@@ -4241,7 +4255,10 @@ impl crux_core::App for Anjuman {
                 note_types_error: model.note_types_error.clone(),
                 selected_note_type: model.selected_note_type.as_ref().map(NoteTypeView::from),
                 classes: model.classes.iter().map(ClassView::from).collect(),
-                selected_class: model.selected_class.as_ref().map(RosterView::from),
+                selected_class: model
+                    .selected_class
+                    .as_ref()
+                    .map(|r| RosterView::with_can_delete(r, Some(user.id))),
                 class_error: model.class_error.clone(),
                 notes: model.notes.iter().map(NoteView::from).collect(),
                 notes_page: model.notes_page,
@@ -4726,6 +4743,13 @@ mod tests {
             archived: false,
             created_by: 1,
             created_at: Utc::now(),
+        }
+    }
+
+    fn class_response_owned(id: i64, name: &str, created_by: i64) -> ClassResponse {
+        ClassResponse {
+            created_by,
+            ..class_response(id, name)
         }
     }
 
@@ -7924,6 +7948,43 @@ mod tests {
         assert_eq!(sel.info.name, "Biology 101");
         assert_eq!(sel.members.len(), 1);
         assert_eq!(sel.members[0].email, "s@b.c");
+    }
+
+    /// `can_delete` is `true` when the authenticated user is the class creator.
+    #[test]
+    fn roster_can_delete_is_true_for_creator() {
+        let mut model = authenticated_model(); // user.id == 1
+        let response = ResponseBuilder::ok().body(roster(7, "Bio")).build();
+        let _ = update(Event::ClassRosterResult(Ok(response)), &mut model);
+
+        let vm = Anjuman.view(&model);
+        assert_eq!(
+            vm.selected_class.expect("selected_class").can_delete,
+            true,
+            "creator (created_by=1, user.id=1) must be able to delete"
+        );
+    }
+
+    /// `can_delete` is `false` when the authenticated user is not the creator.
+    #[test]
+    fn roster_can_delete_is_false_for_non_creator() {
+        let mut model = authenticated_model(); // user.id == 1
+        // A roster whose class is owned by someone else (id 99).
+        let r = RosterResponse {
+            detail: class_response_owned(7, "Bio", 99),
+            members: vec![
+                member(2, "s@b.c"),
+            ],
+        };
+        let response = ResponseBuilder::ok().body(r).build();
+        let _ = update(Event::ClassRosterResult(Ok(response)), &mut model);
+
+        let vm = Anjuman.view(&model);
+        assert_eq!(
+            vm.selected_class.expect("selected_class").can_delete,
+            false,
+            "non-creator (created_by=99, user.id=1) must not be able to delete"
+        );
     }
 
     /// `ClassCreate` emits `POST /classes` with a `CreateClass` body.
