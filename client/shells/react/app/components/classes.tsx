@@ -102,7 +102,9 @@ function RosterPanel({ roster, canManage, userSearch, userSearchError, update }:
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameName, setRenameName] = useState(roster.info.name)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [addOpen, setAddOpen] = useState(false)
   const [query, setQuery] = useState("")
+  const [selectedUserId, setSelectedUserId] = useState<string>("")
   const [debounce, setDebounce] = useState<number | null>(null)
 
   useEffect(() => {
@@ -122,6 +124,15 @@ function RosterPanel({ roster, canManage, userSearch, userSearchError, update }:
     setRenameOpen(false)
   }
 
+  function confirmAddMember() {
+    if (selectedUserId !== "") {
+      update(eventClassAddMember(roster.info.id, BigInt(selectedUserId)))
+    }
+    setAddOpen(false)
+    setSelectedUserId("")
+    setQuery("")
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
       <div className="flex items-center justify-between">
@@ -137,6 +148,7 @@ function RosterPanel({ roster, canManage, userSearch, userSearchError, update }:
             <Button variant="outline" size="sm" onClick={() => update(eventClassArchive(roster.info.id))}>
               {roster.info.archived ? "Unarchive" : "Archive"}
             </Button>
+            <Button variant="outline" size="sm" onClick={() => setAddOpen(true)}>Add member</Button>
             {roster.can_delete ? (
               <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>Delete</Button>
             ) : null}
@@ -146,34 +158,6 @@ function RosterPanel({ roster, canManage, userSearch, userSearchError, update }:
 
       <div className="flex flex-col gap-1.5">
         <Label className="text-xs text-muted-foreground">Members</Label>
-        {canManage ? (
-          <ComboboxRoot
-            items={userSearch.map((u) => ({ value: String(u.id), label: `${fullName(u.first_name, u.last_name)} — ${u.email}` }))}
-            value=""
-            onValueChange={(v) => {
-              if (v !== null) {
-                update(eventClassAddMember(roster.info.id, BigInt(v)))
-                setQuery("")
-              }
-            }}
-            onInputValueChange={setQuery}
-            className="w-full max-w-sm"
-          >
-            <ComboboxInput value={query} placeholder="Search users…" aria-label="Add member" />
-            <ComboboxContent>
-              {userSearch.length === 0 ? (
-                <ComboboxEmpty>No users found.</ComboboxEmpty>
-              ) : (
-                userSearch.map((u) => (
-                  <ComboboxItem key={String(u.id)} value={String(u.id)}>
-                    {fullName(u.first_name, u.last_name)} — {u.email}
-                  </ComboboxItem>
-                ))
-              )}
-            </ComboboxContent>
-          </ComboboxRoot>
-        ) : null}
-        {userSearchError ? <p className="text-xs text-destructive">{userSearchError}</p> : null}
         {roster.members.length === 0 ? (
           <p className="text-sm text-muted-foreground">No members.</p>
         ) : (
@@ -224,6 +208,41 @@ function RosterPanel({ roster, canManage, userSearch, userSearchError, update }:
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleteOpen(false)}>Cancel</Button>
             <Button variant="destructive" onClick={() => { update(eventClassDelete(roster.info.id)); setDeleteOpen(false); }}>Delete</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add member dialog */}
+      <Dialog open={addOpen} onOpenChange={(v) => { setAddOpen(v); if (!v) { setQuery(""); setSelectedUserId(""); } }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Add member</DialogTitle>
+            <DialogDescription>Search for a user to add.</DialogDescription>
+          </DialogHeader>
+          <ComboboxRoot
+            items={userSearch.map((u) => ({ value: String(u.id), label: `${fullName(u.first_name, u.last_name)} — ${u.email}` }))}
+            value={selectedUserId}
+            onValueChange={(v) => setSelectedUserId(v ?? "")}
+            onInputValueChange={setQuery}
+            className="w-full"
+          >
+            <ComboboxInput value={query} placeholder="Search users…" aria-label="Search users" />
+            <ComboboxContent>
+              {userSearch.length === 0 ? (
+                <ComboboxEmpty>No users found.</ComboboxEmpty>
+              ) : (
+                userSearch.map((u) => (
+                  <ComboboxItem key={String(u.id)} value={String(u.id)}>
+                    {fullName(u.first_name, u.last_name)} — {u.email}
+                  </ComboboxItem>
+                ))
+              )}
+            </ComboboxContent>
+          </ComboboxRoot>
+          {userSearchError ? <p className="text-xs text-destructive">{userSearchError}</p> : null}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
+            <Button onClick={confirmAddMember} disabled={selectedUserId === ""}>Add</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
