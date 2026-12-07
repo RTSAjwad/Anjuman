@@ -1543,14 +1543,14 @@ impl From<&MemberResponse> for MemberView {
 /// A class roster (class + members), Facet mirror of `RosterResponse`.
 #[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
 pub struct RosterView {
-    pub class: ClassView,
+    pub info: ClassView,
     pub members: Vec<MemberView>,
 }
 
 impl From<&RosterResponse> for RosterView {
     fn from(r: &RosterResponse) -> Self {
         RosterView {
-            class: ClassView::from(&r.class),
+            info: ClassView::from(&r.detail),
             members: r.members.iter().map(MemberView::from).collect(),
         }
     }
@@ -1673,7 +1673,7 @@ fn refresh_classes() -> Command<Effect, Event> {
 fn refresh_class_roster(model: &Model) -> Command<Effect, Event> {
     match model.selected_class.as_ref() {
         Some(roster) => render::render().and(Command::event(Event::ClassRosterRequested {
-            class_id: roster.class.id,
+            class_id: roster.detail.id,
         })),
         None => render::render(),
     }
@@ -4742,7 +4742,7 @@ mod tests {
 
     fn roster(id: i64, name: &str) -> RosterResponse {
         RosterResponse {
-            class: class_response(id, name),
+            detail: class_response(id, name),
             members: vec![member(2, "s@b.c")],
         }
     }
@@ -7921,7 +7921,7 @@ mod tests {
 
         let vm = Anjuman.view(&model);
         let sel = vm.selected_class.expect("selected_class");
-        assert_eq!(sel.class.name, "Biology 101");
+        assert_eq!(sel.info.name, "Biology 101");
         assert_eq!(sel.members.len(), 1);
         assert_eq!(sel.members[0].email, "s@b.c");
     }

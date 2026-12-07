@@ -57,6 +57,6 @@ pub struct MemberResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RosterResponse {
-    pub class: ClassResponse,
+    pub detail: ClassResponse,
     pub members: Vec<MemberResponse>,
 }

@@ -413,7 +413,7 @@ pub async fn view_roster(
         .collect();
 
     Ok(Json(RosterResponse {
-        class: ClassResponse {
+        detail: ClassResponse {
             id: class_row.id,
             school_id: class_row.school_id,
             name: class_row.name,
