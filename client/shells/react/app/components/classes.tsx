@@ -223,10 +223,17 @@ function RosterPanel({ roster, canManage, userSearch, userSearchError, update }:
             items={userSearch.map((u) => ({ value: String(u.id), label: `${fullName(u.first_name, u.last_name)} — ${u.email}` }))}
             value={selectedUserId}
             onValueChange={(v) => setSelectedUserId(v ?? "")}
-            onInputValueChange={setQuery}
+            onInputValueChange={(v, reason) => {
+              // Selecting an item also fills the input with its label (reason
+              // "item-press"); only treat genuine typing ("input-change") as a
+              // search query, otherwise the re-search would drop the selected
+              // user from the results and the input would revert to its id.
+              if (reason === "item-press") return
+              setQuery(v)
+            }}
             className="w-full"
           >
-            <ComboboxInput value={query} placeholder="Search users…" aria-label="Search users" />
+            <ComboboxInput placeholder="Search users…" aria-label="Search users" />
             <ComboboxContent>
               {userSearch.length === 0 ? (
                 <ComboboxEmpty>No users found.</ComboboxEmpty>

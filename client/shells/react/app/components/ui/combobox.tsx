@@ -8,6 +8,11 @@ import { CheckIcon, ChevronDownIcon } from "lucide-react"
 // equivalent). The list is server-driven here (the caller supplies `items` and
 // debounces `onInputValueChange`), so we do NOT use Base UI's client-side
 // `filter` — the items are already the filtered results.
+//
+// Items are `{ value, label }`: `value` is the opaque selection id (returned by
+// `onValueChange`), `label` is what's shown in the input when selected and in
+// the dropdown list. We build a `createComboboxItems()` collection so Base UI
+// renders the label in the input rather than the raw value.
 
 type Item = { value: string; label: string }
 
@@ -24,19 +29,28 @@ function ComboboxRoot({
   items: Item[]
   value: string
   onValueChange: (value: string | null) => void
-  onInputValueChange: (value: string) => void
+  onInputValueChange: (value: string, reason: string) => void
   open?: boolean
   onOpenChange?: (open: boolean) => void
   children: React.ReactNode
   className?: string
 }) {
+  const collection = React.useMemo(
+    () =>
+      ComboboxPrimitive.createItems(items, {
+        getValue: (item: Item) => item.value,
+        getLabel: (item: Item) => item.label,
+      }),
+    [items]
+  )
+
   return (
     <div className={className}>
       <ComboboxPrimitive.Root
-        items={items}
+        items={collection}
         value={value === "" ? null : value}
         onValueChange={(v) => onValueChange(v as string | null)}
-        onInputValueChange={onInputValueChange}
+        onInputValueChange={(v, details) => onInputValueChange(v, details.reason)}
         open={open}
         onOpenChange={onOpenChange}
       >
