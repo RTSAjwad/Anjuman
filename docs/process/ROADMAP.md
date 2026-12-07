@@ -2177,24 +2177,43 @@ and view the dashboard + analytics,
 **Background**
 
 The server exposes the full `/classes` surface, plus `/dashboard` and
-`/analytics`. The client has nothing. Gate on `vm.permissions.can_manage_classes`
+`/analytics`. Gate on `vm.permissions.can_manage_classes`
 / `can_view_dashboard` / `can_view_analytics`.
 
-**Acceptance criteria**
+**Status — class CRUD + roster done (core + server); dashboard/analytics deferred.**
+The server class surface is complete and the core (`client/shared`) surface is
+implemented and tested: `ShowClasses` → `CurrentRoute::Classes`, `ClassView`/
+`MemberView`/`RosterView`, and events `ClassesRequested`, `ClassRosterRequested`,
+`ClassCreate { name, description }`, `ClassRename`, `ClassArchive`, `ClassDelete`,
+`ClassAddMember`, `ClassRemoveMember`. The class-governance authorization is
+**no admin trump** (admins behave as teachers — see the stage 9 settled
+decision and `server/tests/classes.rs`). Shell rendering is pending (see
+`docs/client/CARVEOUT_CLASSES.md`). Dashboard + analytics were **deferred** —
+scope for this stage is CRUD + roster only; dashboard/analytics are split into a
+later story (not yet written).
 
-- [ ] `Event::ClassesRequested` emits `GET /classes`; results populate a
-      `ClassSummary` list.
-- [ ] `Event::ClassCreate`/`ClassRename`/`ClassDelete`/`ClassArchive` emit the
-      matching `/classes`/`/classes/{id}` requests (admin vs. teacher shaping
-      per role, matching the server).
+**Acceptance criteria (class CRUD + roster — done)**
+
+- [x] `Event::ClassesRequested` emits `GET /classes`; results populate
+      `view.classes` (`Vec<ClassView>`).
+- [x] `Event::ClassCreate`/`ClassRename`/`ClassDelete`/`ClassArchive` emit the
+      matching `/classes`/`/classes/{id}` requests.
+- [x] `Event::ClassRosterRequested` emits `GET /classes/{id}/roster`;
+      `ClassAddMember`/`ClassRemoveMember` emit the roster-mutation requests
+      (the `RosterResponse.class` → `detail` / `RosterView.class` → `info`
+      reserved-word rename is in `45d05d6`).
+- [x] Each criterion has a `shared` test named after it.
+
+**Acceptance criteria (deferred — dashboard/analytics)**
+
 - [ ] `Event::DashboardRequested` / `AnalyticsRequested` emit `GET /dashboard` /
       `GET /analytics/me`; results populate their views.
 - [ ] Each criterion has a `shared` test named after it.
 
 **Shell contract**
 
-- [ ] Render the classes list/roster + dashboard, gated on the permissions
-      object; forward the events.
+- [ ] Render the classes list/roster, gated on the permissions object; forward
+      the events. (Dashboard/analytics pending the deferred story.)
 
 ---
 
@@ -2594,8 +2613,12 @@ full analysis and the models comparison (RBAC / PBAC / ABAC / ReBAC).
   owner/collaborator relationship rules as teachers — `Manage` = owner,
   `Contribute` = collaborator. The `Admin` role alone grants neither study, nor
   governance, nor deck-list/note-list visibility on any deck the admin does not
-  own or collaborate on. (School/user admin + class management stay
-  admin-permissive.)
+  own or collaborate on.
+- **No admin trump for classes (revised 2026-12):** the same relationship rule
+  is applied to classes — an admin (like a teacher) can list/see/manage only
+  classes they own or are members of, and delete only classes they created.
+  School/user administration (`can_administer_school`/`can_manage_users`) stays
+  admin-permissive and is orthogonal to classes.
 - **Incremental:** one story per capability group, each independently green.
 - **No schema change; no ABAC; `role` stays in the JWT** (coarse fast-path).
 

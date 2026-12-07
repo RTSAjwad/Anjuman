@@ -396,7 +396,7 @@ pub enum Event {
     ClassArchive {
         class_id: i64,
     },
-    /// Delete a class (admin or creator).
+    /// Delete a class (creator only — no admin trump).
     ClassDelete {
         class_id: i64,
     },
