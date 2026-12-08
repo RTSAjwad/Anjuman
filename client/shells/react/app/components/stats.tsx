@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState } from "react"
 import type {
   ActivityStatsView,
   AnswerButtonsStatsView,
@@ -9,6 +9,7 @@ import type {
   DeckSummary,
   IntervalStatsView,
   RetentionStatsView,
+  ReviewCountsView,
   StatsPeriod,
   StatsPeriodSummaryView,
 } from "shared_types/app"
@@ -16,6 +17,7 @@ import {
   StatsFilter as StatsFilterCtor,
   eventStatsBundleRequested,
   eventAnswerButtonsRequested,
+  eventReviewCountsRequested,
   eventIntervalsRequested,
   eventRetentionRequested,
   eventActivityRequested,
@@ -57,7 +59,7 @@ import {
   SelectValue,
 } from "~/components/ui/select"
 import { cn } from "~/lib/utils"
-import { Bar, BarChart, CartesianGrid, Pie, PieChart, XAxis, YAxis } from "recharts"
+import { Area, Bar, BarChart, CartesianGrid, ComposedChart, Pie, PieChart, XAxis, YAxis } from "recharts"
 import {
   ChartContainer,
   ChartTooltip,
@@ -92,7 +94,8 @@ export function StatsScreen() {
 
   const [summaryPeriod, setSummaryPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
   const [answerPeriod, setAnswerPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
-  const [statePeriod, setStatePeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
+  const [reviewRange, setReviewRange] = useState<StatsPeriod>(() => statsPeriodMonth())
+  const [reviewMode, setReviewMode] = useState<"reviews" | "time">("reviews")
   const [deckId, setDeckId] = useState(NONE)
   const [noteTypeId, setNoteTypeId] = useState(NONE)
   const [tag, setTag] = useState(NONE)
@@ -132,6 +135,14 @@ export function StatsScreen() {
     update(eventAnswerButtonsRequested(answerPeriod, filter))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [answerPeriod.kind, deckId, noteTypeId, tag])
+
+  // The Anki "Reviews" graph has its own 1M/3M/1Y range; reviews⇄time is a
+  // local toggle over the same dense per-day series (no refetch on mode change).
+  useEffect(() => {
+    if (!view) return
+    update(eventReviewCountsRequested(reviewRange))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewRange.kind])
 
   // Filter-less sections: fetch once on mount.
   useEffect(() => {
@@ -179,9 +190,9 @@ export function StatsScreen() {
     p.kind.toLowerCase() as "today" | "month" | "all"
   const bundle = view.stats_bundle ?? null
   const summaryStats = bundle ? bundle[periodKey(summaryPeriod)] : null
-  const stateStats = bundle ? bundle[periodKey(statePeriod)] : null
   const cardCounts = bundle?.card_counts ?? null
   const answerButtons = view.answer_buttons_stats ?? null
+  const reviewCounts = view.review_counts ?? null
 
   return (
     <div className="flex flex-col gap-4">
@@ -268,26 +279,20 @@ export function StatsScreen() {
         loading={!answerButtons}
       />
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <GraphCard title="Reviews by state" period={statePeriod} onPeriod={setStatePeriod} loading={!stateStats}>
-          {stateStats ? (
-            <Histogram
-              rows={[
-                { label: "New", count: Number(stateStats.state_reviews.new_count) },
-                { label: "Learning", count: Number(stateStats.state_reviews.learning) },
-                { label: "Review", count: Number(stateStats.state_reviews.review) },
-                { label: "Relearning", count: Number(stateStats.state_reviews.relearning) },
-              ]}
-            />
-          ) : null}
-        </GraphCard>
-        <Card size="sm">
-          <CardHeader><CardTitle className="text-sm">Card counts</CardTitle></CardHeader>
-          <CardContent>
-            {cardCounts ? <CardCountsPie counts={cardCounts} /> : <p className="text-sm text-muted-foreground">Loading…</p>}
-          </CardContent>
-        </Card>
-      </div>
+      <ReviewCountsCard
+        stats={reviewCounts}
+        range={reviewRange}
+        onRange={setReviewRange}
+        mode={reviewMode}
+        onMode={setReviewMode}
+      />
+
+      <Card size="sm">
+        <CardHeader><CardTitle className="text-sm">Card counts</CardTitle></CardHeader>
+        <CardContent>
+          {cardCounts ? <CardCountsPie counts={cardCounts} /> : <p className="text-sm text-muted-foreground">Loading…</p>}
+        </CardContent>
+      </Card>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {intervalStats ? <IntervalSection stats={intervalStats} /> : null}
@@ -474,28 +479,6 @@ function SummaryBoxes({ stats, total, period, onPeriod }: {
   )
 }
 
-function GraphCard({ title, period, onPeriod, loading, children }: {
-  title: string
-  period: StatsPeriod
-  onPeriod: (p: StatsPeriod) => void
-  loading: boolean
-  children: ReactNode
-}) {
-  return (
-    <Card size="sm">
-      <CardHeader>
-        <div className="flex items-center justify-between gap-2">
-          <CardTitle className="text-sm">{title}</CardTitle>
-          <PeriodToggle value={period} onChange={onPeriod} />
-        </div>
-      </CardHeader>
-      <CardContent>
-        {loading ? <p className="text-sm text-muted-foreground">Loading…</p> : children}
-      </CardContent>
-    </Card>
-  )
-}
-
 const answerConfig = {
   again: { label: "Again", color: "var(--state-relearning)" },
   hard: { label: "Hard", color: "var(--state-suspended)" },
@@ -592,6 +575,260 @@ function AnswerTooltip({ active, payload }: { active?: boolean; payload?: any[] 
       </div>
       <div className="text-muted-foreground">Correct: {correct} ({correctPct}%)</div>
     </div>
+  )
+}
+
+const reviewConfig = {
+  mature: { label: "Mature", color: "var(--state-mature)" },
+  young: { label: "Young", color: "var(--state-young)" },
+  relearn: { label: "Relearning", color: "var(--state-relearning)" },
+  learn: { label: "Learning", color: "var(--state-learning)" },
+  cumulative: { label: "Running total", color: "var(--muted-foreground)" },
+} satisfies ChartConfig
+
+type ReviewBin = {
+  label: string
+  day: string
+  learn: number; learn_ms: number
+  relearn: number; relearn_ms: number
+  young: number; young_ms: number
+  mature: number; mature_ms: number
+  total: number
+  cumulative: number
+}
+
+function reviewDayLabel(daysAgo: number): string {
+  return daysAgo === 0 ? "Today" : `${daysAgo} day${daysAgo === 1 ? "" : "s"} ago`
+}
+
+// Build display bins from the dense per-day series: daily for 1M/3M, and 5-day
+// ranges for 1Y (newest `0-4` … oldest `360-364`), matching Anki. The source
+// array is oldest→newest, so the resulting bins read left→right oldest→newest.
+function buildReviewBins(stats: ReviewCountsView, mode: "reviews" | "time"): ReviewBin[] {
+  const isYear = stats.period === "year"
+  const span = isYear ? 5 : 1
+  const bins: ReviewBin[] = []
+  let currentKey: number | null = null
+  let current: ReviewBin | null = null
+
+  for (const d of stats.days) {
+    const daysAgo = -Number(d.day_offset)
+    const key = Math.floor(daysAgo / span)
+    if (current === null || key !== currentKey) {
+      const recent = key * span
+      const label = isYear ? `${recent}-${recent + span - 1}` : String(-(key * span))
+      current = {
+        label,
+        day: isYear ? `${recent}-${recent + span - 1} days ago` : reviewDayLabel(recent),
+        learn: 0, learn_ms: 0,
+        relearn: 0, relearn_ms: 0,
+        young: 0, young_ms: 0,
+        mature: 0, mature_ms: 0,
+        total: 0, cumulative: 0,
+      }
+      bins.push(current)
+      currentKey = key
+    }
+    current.learn += Number(d.learn)
+    current.learn_ms += Number(d.learn_ms)
+    current.relearn += Number(d.relearn)
+    current.relearn_ms += Number(d.relearn_ms)
+    current.young += Number(d.young)
+    current.young_ms += Number(d.young_ms)
+    current.mature += Number(d.mature)
+    current.mature_ms += Number(d.mature_ms)
+  }
+
+  let running = 0
+  for (const b of bins) {
+    const total = mode === "time"
+      ? b.learn_ms + b.relearn_ms + b.young_ms + b.mature_ms
+      : b.learn + b.relearn + b.young + b.mature
+    running += total
+    b.total = total
+    b.cumulative = running
+  }
+  return bins
+}
+
+function reviewPct(p: number): string {
+  if (p >= 100) return "100"
+  if (p >= 99.95) return p.toFixed(2)
+  if (p >= 99.5) return p.toFixed(1)
+  return String(Math.round(p))
+}
+
+function fmtReviewMs(ms: number): string {
+  if (ms <= 0) return "0"
+  const s = ms / 1000
+  if (s < 60) return `${Math.round(s)}s`
+  const m = s / 60
+  if (m < 60) return `${m.toFixed(1)}m`
+  return `${(m / 60).toFixed(1)}h`
+}
+
+function ReviewTooltip({ active, payload, mode }: { active?: boolean; payload?: any[]; mode: "reviews" | "time" }) {
+  if (!active || !payload || payload.length === 0) return null
+  const row = payload[0].payload as ReviewBin
+  const val = (n: number) => (mode === "time" ? fmtReviewMs(n) : String(n))
+  const rows: { label: string; key: keyof typeof reviewConfig; value: number }[] = [
+    { label: "Learning", key: "learn", value: mode === "time" ? row.learn_ms : row.learn },
+    { label: "Relearning", key: "relearn", value: mode === "time" ? row.relearn_ms : row.relearn },
+    { label: "Young", key: "young", value: mode === "time" ? row.young_ms : row.young },
+    { label: "Mature", key: "mature", value: mode === "time" ? row.mature_ms : row.mature },
+  ]
+  return (
+    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs shadow-md">
+      <div className="mb-1 font-medium">{row.day}</div>
+      <table className="w-full">
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.label}>
+              <td className="pr-4">
+                <span className="mr-1 inline-block size-2 rounded-sm" style={{ backgroundColor: `var(--color-${r.key})` }} />
+                {r.label}
+              </td>
+              <td className="text-right tabular-nums">{val(r.value)}</td>
+            </tr>
+          ))}
+          <tr className="border-t border-border">
+            <td className="pr-4 font-medium">Running total</td>
+            <td className="text-right font-medium tabular-nums">{val(row.cumulative)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function ReviewFacts({ stats, mode }: { stats: ReviewCountsView; mode: "reviews" | "time" }) {
+  const daysStudied = Number(stats.days_studied)
+  const periodDays = Number(stats.period_days)
+  const totalReviews = Number(stats.total_reviews)
+  const totalTimeMs = Number(stats.total_time_ms)
+  const studiedPct = periodDays > 0 ? (daysStudied / periodDays) * 100 : 0
+  const safeDays = Math.max(1, daysStudied)
+
+  const rows: [string, string][] = [
+    ["Days studied", `${daysStudied} of ${periodDays} (${reviewPct(studiedPct)}%)`],
+  ]
+
+  if (mode === "time") {
+    const totalHours = totalTimeMs / 3_600_000
+    const minsPerDay = (ms: number, days: number) => Math.round(ms / 60_000 / Math.max(1, days))
+    const avgSecs = totalReviews > 0 ? totalTimeMs / 1000 / totalReviews : 0
+    const cardsPerMin = totalTimeMs > 0 ? (totalReviews * 60) / (totalTimeMs / 1000) : 0
+    rows.push(
+      ["Total", totalHours > 0 ? `${totalHours.toFixed(1)} hours` : "0 hours"],
+      ["Average over period", `${minsPerDay(totalTimeMs, periodDays)} minutes/day`],
+      ["Average for days studied", `${minsPerDay(totalTimeMs, safeDays)} minutes/day`],
+      ["Average answer time", totalReviews > 0 ? `${avgSecs.toFixed(1)} seconds (${cardsPerMin.toFixed(1)} cards/minute)` : "—"],
+    )
+  } else {
+    rows.push(
+      ["Total", String(totalReviews)],
+      ["Average over period", `${Math.round(totalReviews / Math.max(1, periodDays))} reviews/day`],
+      ["Average for days studied", `${Math.round(totalReviews / safeDays)} reviews/day`],
+    )
+  }
+
+  return (
+    <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
+      {rows.map(([label, value]) => (
+        <div key={label} className="flex items-baseline justify-between gap-3 border-b border-border/50 py-0.5 text-xs">
+          <span className="text-muted-foreground">{label}</span>
+          <span className="tabular-nums">{value}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function ReviewCountsCard({ stats, range, onRange, mode, onMode }: {
+  stats: ReviewCountsView | null
+  range: StatsPeriod
+  onRange: (p: StatsPeriod) => void
+  mode: "reviews" | "time"
+  onMode: (m: "reviews" | "time") => void
+}) {
+  const data = stats ? buildReviewBins(stats, mode) : []
+  const keyFor = (base: "learn" | "relearn" | "young" | "mature") => (mode === "time" ? `${base}_ms` : base)
+  const tickFmt = mode === "time"
+    ? (v: number) => `${Math.round(Number(v) / 60_000)}m`
+    : (v: number) => String(v)
+  const tickInterval = data.length > 8 ? Math.max(0, Math.ceil(data.length / 8) - 1) : 0
+  const hasData = stats !== null && Number(stats.total_reviews) > 0
+
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">Reviews</CardTitle>
+          <div className="flex items-center gap-2">
+            <div className="flex gap-1">
+              <PeriodButton current={range} value="month" make={statsPeriodMonth} onSelect={onRange} label="1M" />
+              <PeriodButton current={range} value="threemonths" make={statsPeriodThreeMonths} onSelect={onRange} label="3M" />
+              <PeriodButton current={range} value="year" make={statsPeriodYear} onSelect={onRange} label="1Y" />
+            </div>
+            <div className="flex gap-1">
+              <Button variant={mode === "reviews" ? "default" : "outline"} size="xs" onClick={() => onMode("reviews")}>Reviews</Button>
+              <Button variant={mode === "time" ? "default" : "outline"} size="xs" onClick={() => onMode("time")}>Time</Button>
+            </div>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {!stats ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : !hasData ? (
+          <p className="text-sm text-muted-foreground">No reviews in this range.</p>
+        ) : (
+          <>
+            <ChartContainer config={reviewConfig} className="h-[260px] w-full">
+              <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                <CartesianGrid vertical={false} />
+                <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} interval={tickInterval} />
+                <YAxis
+                  yAxisId="left"
+                  allowDecimals={false}
+                  tickLine={false}
+                  axisLine={false}
+                  width={44}
+                  tickFormatter={tickFmt}
+                />
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  allowDecimals={false}
+                  tickLine={false}
+                  axisLine={false}
+                  width={44}
+                  tickFormatter={tickFmt}
+                />
+                <ChartTooltip cursor={false} content={<ReviewTooltip mode={mode} />} />
+                <Bar yAxisId="left" dataKey={keyFor("mature")} stackId="r" fill="var(--color-mature)" isAnimationActive={false} />
+                <Bar yAxisId="left" dataKey={keyFor("young")} stackId="r" fill="var(--color-young)" isAnimationActive={false} />
+                <Bar yAxisId="left" dataKey={keyFor("relearn")} stackId="r" fill="var(--color-relearn)" isAnimationActive={false} />
+                <Bar yAxisId="left" dataKey={keyFor("learn")} stackId="r" fill="var(--color-learn)" isAnimationActive={false} />
+                <Area
+                  yAxisId="right"
+                  dataKey="cumulative"
+                  type="monotone"
+                  stroke="var(--color-cumulative)"
+                  fill="var(--color-cumulative)"
+                  fillOpacity={0.12}
+                  strokeWidth={1.5}
+                  isAnimationActive={false}
+                />
+              </ComposedChart>
+            </ChartContainer>
+            <div className="mt-3">
+              <ReviewFacts stats={stats} mode={mode} />
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
   )
 }
 

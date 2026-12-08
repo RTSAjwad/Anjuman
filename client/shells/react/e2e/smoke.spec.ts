@@ -73,14 +73,24 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   // --- Stats tab ---
   await page.getByRole("tab", { name: "Stats" }).click()
   await expect(page.getByText("Answer buttons")).toBeVisible()
-  await expect(page.getByText("Reviews by state")).toBeVisible()
+  await expect(page.getByText("Days studied", { exact: true })).toBeVisible()
   await shot(page, "teacher-stats")
 
-  // Each period-scoped card has its own toggle. The answer-buttons card is the
-  // only one with the extended 5-range selector, so "3M"/"1Y" are unique.
-  await page.getByRole("button", { name: "3M", exact: true }).click()
+  // Both the Answer-buttons card and the Reviews card have 1M/3M/1Y; the
+  // Answer-buttons card renders first in the DOM, so .first() targets it.
+  await page.getByRole("button", { name: "3M", exact: true }).first().click()
   await expect(page.getByText("Answer buttons")).toBeVisible()
   await shot(page, "teacher-stats-3m")
+
+  // Reviews card: exercise the reviews<->time toggle (Reviews-only button) and
+  // the 1Y range (the Reviews card renders after the Answer-buttons card, so
+  // its 1Y is the last one).
+  await page.getByRole("button", { name: "Time", exact: true }).click()
+  await expect(page.getByText("Days studied", { exact: true })).toBeVisible()
+  await shot(page, "teacher-stats-time")
+  await page.getByRole("button", { name: "1Y", exact: true }).last().click()
+  await page.waitForTimeout(500)
+  await shot(page, "teacher-stats-1y")
 
   // --- Dashboard ---
   await openNav(page, "Dashboard")
