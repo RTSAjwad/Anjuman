@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useReducer, useRef, useState, type ReactNode } from "react"
 import type {
   ActivityStatsView,
   CardDifficultyReportView,
@@ -86,7 +86,9 @@ function flattenDecks(decks: DeckSummary[], depth = 0): { id: bigint; title: str
 export function StatsScreen() {
   const { view, update } = useCore()
 
-  const [period, setPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
+  const [summaryPeriod, setSummaryPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
+  const [answerPeriod, setAnswerPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
+  const [statePeriod, setStatePeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
   const [deckId, setDeckId] = useState(NONE)
   const [noteTypeId, setNoteTypeId] = useState(NONE)
   const [tag, setTag] = useState(NONE)
@@ -96,25 +98,62 @@ export function StatsScreen() {
   const [pendingExport, setPendingExport] = useState(false)
   const lastExportedAt = useRef(0)
 
-  const stats = view?.stats ?? null
+  // Per-period cache: the core has a single `view.stats` slot per (period,
+  // filter), so each card's own Today/Month/All reads a cached snapshot. Fetches
+  // are deduped and serialized (one in flight) to avoid races.
+  const filterSig = `${deckId}|${noteTypeId}|${tag}`
+  const cache = useRef<Map<string, StatsSummaryView>>(new Map())
+  const inFlight = useRef<{ sig: string; period: string } | null>(null)
+  const [tick, bump] = useReducer((n: number) => n + 1, 0)
+
   const intervalStats = view?.interval_stats ?? null
   const retention = view?.retention_stats ?? null
   const activity = view?.activity ?? null
   const exportData = view?.export_data ?? null
   const cardDifficulty = view?.card_difficulty ?? null
 
-  // Summary + filters: re-fire whenever the period or any filter changes (this
-  // also covers the initial mount fetch).
+  // New filter → drop cached snapshots and start over.
   useEffect(() => {
-    if (!view) return
-    const filter = new StatsFilterCtor(
-      deckId === NONE ? null : BigInt(deckId),
-      noteTypeId === NONE ? null : BigInt(noteTypeId),
-      tag === NONE ? null : tag,
-    )
-    update(eventStatsRequested(period, filter))
+    cache.current.clear()
+    inFlight.current = null
+    bump()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [period, deckId, noteTypeId, tag])
+  }, [filterSig])
+
+  // Capture the latest response into the per-period cache (guarded so a stale
+  // response for a previous filter/period is ignored).
+  useEffect(() => {
+    const s = view?.stats
+    const f = inFlight.current
+    if (!s || !f || f.sig !== filterSig || f.period !== s.period) return
+    cache.current.set(`${filterSig}|${s.period}`, s)
+    inFlight.current = null
+    bump()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view?.stats, filterSig])
+
+  // Fetch the next missing period, one at a time (no concurrent races).
+  useEffect(() => {
+    if (!view || inFlight.current) return
+    const needed = [
+      summaryPeriod.kind.toLowerCase(),
+      answerPeriod.kind.toLowerCase(),
+      statePeriod.kind.toLowerCase(),
+    ]
+    for (const p of needed) {
+      if (cache.current.has(`${filterSig}|${p}`)) continue
+      const period = p === "today" ? statsPeriodToday() : p === "all" ? statsPeriodAll() : statsPeriodMonth()
+      const filter = new StatsFilterCtor(
+        deckId === NONE ? null : BigInt(deckId),
+        noteTypeId === NONE ? null : BigInt(noteTypeId),
+        tag === NONE ? null : tag,
+      )
+      inFlight.current = { sig: filterSig, period: p }
+      update(eventStatsRequested(period, filter))
+      return
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(view), summaryPeriod.kind, answerPeriod.kind, statePeriod.kind, filterSig, tick])
 
   // Filter-less sections: fetch once on mount.
   useEffect(() => {
@@ -158,15 +197,17 @@ export function StatsScreen() {
   const extraError = view.stats_extra_error
   const canAnalytics = view.permissions.can_view_analytics
 
+  const periodKey = (p: StatsPeriod) => `${filterSig}|${p.kind.toLowerCase()}`
+  const summaryStats = cache.current.get(periodKey(summaryPeriod)) ?? null
+  const answerStats = cache.current.get(periodKey(answerPeriod)) ?? null
+  const stateStats = cache.current.get(periodKey(statePeriod)) ?? null
+  const cardCounts =
+    summaryStats?.card_counts ?? answerStats?.card_counts ?? stateStats?.card_counts ?? null
+
   return (
     <div className="flex flex-col gap-4">
-      {/* Period + filters + export */}
+      {/* Filters + export (period is per-card) */}
       <div className="flex flex-wrap items-end gap-3">
-        <div className="flex gap-1">
-          <PeriodButton current={period} value="today" make={statsPeriodToday} onSelect={setPeriod} label="Today" />
-          <PeriodButton current={period} value="month" make={statsPeriodMonth} onSelect={setPeriod} label="This Month" />
-          <PeriodButton current={period} value="all" make={statsPeriodAll} onSelect={setPeriod} label="All" />
-        </div>
         <div className="flex flex-col gap-1">
           <Label className="text-xs text-muted-foreground">Deck</Label>
           <Select
@@ -225,7 +266,7 @@ export function StatsScreen() {
         </div>
         <Button
           variant="outline"
-          onClick={() => { setPendingExport(true); update(eventExportRequested(period)) }}
+          onClick={() => { setPendingExport(true); update(eventExportRequested(summaryPeriod)) }}
         >
           Export CSV
         </Button>
@@ -234,7 +275,45 @@ export function StatsScreen() {
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       {extraError ? <p className="text-sm text-destructive">{extraError}</p> : null}
 
-      {stats ? <SummarySection stats={stats} /> : <p className="text-sm text-muted-foreground">Loading stats…</p>}
+      <SummaryBoxes
+        stats={summaryStats}
+        total={cardCounts ? Number(cardCounts.total) : null}
+        period={summaryPeriod}
+        onPeriod={setSummaryPeriod}
+      />
+
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <GraphCard title="Answer buttons" period={answerPeriod} onPeriod={setAnswerPeriod} loading={!answerStats}>
+          {answerStats ? (
+            <Histogram
+              rows={[
+                { label: "Again", count: Number(answerStats.answer_buttons.again) },
+                { label: "Hard", count: Number(answerStats.answer_buttons.hard) },
+                { label: "Good", count: Number(answerStats.answer_buttons.good) },
+                { label: "Easy", count: Number(answerStats.answer_buttons.easy) },
+              ]}
+            />
+          ) : null}
+        </GraphCard>
+        <GraphCard title="Reviews by state" period={statePeriod} onPeriod={setStatePeriod} loading={!stateStats}>
+          {stateStats ? (
+            <Histogram
+              rows={[
+                { label: "New", count: Number(stateStats.state_reviews.new_count) },
+                { label: "Learning", count: Number(stateStats.state_reviews.learning) },
+                { label: "Review", count: Number(stateStats.state_reviews.review) },
+                { label: "Relearning", count: Number(stateStats.state_reviews.relearning) },
+              ]}
+            />
+          ) : null}
+        </GraphCard>
+        <Card size="sm">
+          <CardHeader><CardTitle className="text-sm">Card counts</CardTitle></CardHeader>
+          <CardContent>
+            {cardCounts ? <CardCountsPie counts={cardCounts} /> : <p className="text-sm text-muted-foreground">Loading…</p>}
+          </CardContent>
+        </Card>
+      </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {intervalStats ? <IntervalSection stats={intervalStats} /> : null}
@@ -293,7 +372,7 @@ function PeriodButton({
   return (
     <Button
       variant={current.kind.toLowerCase() === value ? "default" : "outline"}
-      size="sm"
+      size="xs"
       onClick={() => onSelect(make())}
     >
       {label}
@@ -389,50 +468,57 @@ function CardCountsPie({ counts }: { counts: CardStateCountsView }) {
   )
 }
 
-function SummarySection({ stats }: { stats: StatsSummaryView }) {
+function PeriodToggle({ value, onChange }: { value: StatsPeriod; onChange: (p: StatsPeriod) => void }) {
   return (
-    <div className="flex flex-col gap-3">
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatBox label="Reviews" value={stats.reviews.toString()} />
-        <StatBox label="Time spent" value={fmtTime(stats.time_spent_seconds)} />
-        <StatBox label="Avg rating" value={stats.average_rating > 0 ? stats.average_rating.toFixed(2) : "—"} />
-        <StatBox label="Cards" value={stats.card_counts.total.toString()} />
+    <div className="flex gap-1">
+      <PeriodButton current={value} value="today" make={statsPeriodToday} onSelect={onChange} label="Today" />
+      <PeriodButton current={value} value="month" make={statsPeriodMonth} onSelect={onChange} label="Month" />
+      <PeriodButton current={value} value="all" make={statsPeriodAll} onSelect={onChange} label="All" />
+    </div>
+  )
+}
+
+function SummaryBoxes({ stats, total, period, onPeriod }: {
+  stats: StatsSummaryView | null
+  total: number | null
+  period: StatsPeriod
+  onPeriod: (p: StatsPeriod) => void
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-muted-foreground">Summary</span>
+        <PeriodToggle value={period} onChange={onPeriod} />
       </div>
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-        <Card size="sm">
-          <CardHeader><CardTitle className="text-sm">Answer buttons</CardTitle></CardHeader>
-          <CardContent>
-            <Histogram
-              rows={[
-                { label: "Again", count: Number(stats.answer_buttons.again) },
-                { label: "Hard", count: Number(stats.answer_buttons.hard) },
-                { label: "Good", count: Number(stats.answer_buttons.good) },
-                { label: "Easy", count: Number(stats.answer_buttons.easy) },
-              ]}
-            />
-          </CardContent>
-        </Card>
-        <Card size="sm">
-          <CardHeader><CardTitle className="text-sm">Reviews by state</CardTitle></CardHeader>
-          <CardContent>
-            <Histogram
-              rows={[
-                { label: "New", count: Number(stats.state_reviews.new_count) },
-                { label: "Learning", count: Number(stats.state_reviews.learning) },
-                { label: "Review", count: Number(stats.state_reviews.review) },
-                { label: "Relearning", count: Number(stats.state_reviews.relearning) },
-              ]}
-            />
-          </CardContent>
-        </Card>
-        <Card size="sm">
-          <CardHeader><CardTitle className="text-sm">Card counts</CardTitle></CardHeader>
-          <CardContent>
-            <CardCountsPie counts={stats.card_counts} />
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <StatBox label="Reviews" value={stats ? stats.reviews.toString() : "—"} />
+        <StatBox label="Time spent" value={stats ? fmtTime(stats.time_spent_seconds) : "—"} />
+        <StatBox label="Avg rating" value={stats && stats.average_rating > 0 ? stats.average_rating.toFixed(2) : "—"} />
+        <StatBox label="Cards" value={total !== null ? String(total) : "—"} />
       </div>
     </div>
+  )
+}
+
+function GraphCard({ title, period, onPeriod, loading, children }: {
+  title: string
+  period: StatsPeriod
+  onPeriod: (p: StatsPeriod) => void
+  loading: boolean
+  children: ReactNode
+}) {
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle className="text-sm">{title}</CardTitle>
+          <PeriodToggle value={period} onChange={onPeriod} />
+        </div>
+      </CardHeader>
+      <CardContent>
+        {loading ? <p className="text-sm text-muted-foreground">Loading…</p> : children}
+      </CardContent>
+    </Card>
   )
 }
 

@@ -76,8 +76,8 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await expect(page.getByText("Reviews by state")).toBeVisible()
   await shot(page, "teacher-stats")
 
-  // Period toggle should re-render without errors.
-  await page.getByRole("button", { name: "All", exact: true }).click()
+  // Each period-scoped card has its own Today/Month/All toggle; exercise one.
+  await page.getByRole("button", { name: "All", exact: true }).first().click()
   await expect(page.getByText("Answer buttons")).toBeVisible()
   await shot(page, "teacher-stats-all")
 
