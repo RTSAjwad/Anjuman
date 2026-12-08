@@ -113,6 +113,7 @@ pub fn router(state: AppState) -> Router {
         .route("/stats/bundle", get(stats::stats_bundle))
         .route("/stats/answer-buttons", get(stats::answer_buttons))
         .route("/stats/review-counts", get(stats::review_counts))
+        .route("/stats/hours", get(stats::hours))
         .route("/stats/intervals", get(stats::intervals))
         .route("/stats/retention", get(stats::retention))
         .route("/stats/activity", get(stats::activity))

@@ -85,6 +85,8 @@ v1 endpoints are either extended or superseded (see §6 decisions).
 | US-10.9 | `GET /analytics/cards?deck_id=` | ✅ core+server |
 | US-10.10 | `GET /stats/export?period=` | ✅ core+server |
 | US-10.11 | retention forecast / true retention / future-due | ⏸ deferred (US-2.18b) |
+| US-10.12 | `GET /stats/review-counts?period=` (per-day by state) | ✅ core+server |
+| US-10.13 | `GET /stats/hours?period=` (hourly totals + % correct) | ✅ core+server |
 
 Shell rendering for all of the above is consolidated in
 [`docs/client/CARVEOUT_STATS.md`](../client/CARVEOUT_STATS.md) and
@@ -171,7 +173,7 @@ Time) and, for some boxes, **chart mode**. Both are reproduced.
 | Reviews by answer button (Again/Hard/Good/Easy) | ✅ | `rating` histogram |
 | Reviews by prior state (new/learning/review/relearning) | ✅ | `state_before` |
 | Calendar heatmap | 🟡 | data = the daily series (✅); the *heatmap grid* is shell rendering |
-| Hourly breakdown (reviews by hour) | ❌ | `EXTRACT(hour …)` in the student's zone (D4) |
+| Hourly breakdown (reviews by hour) | ✅ | `GET /stats/hours` — dense 24 local-clock-hour buckets, `total` + `correct` (`rating > 1`) (D4) |
 
 ### 4.4 Reviews (answer buttons) + review time
 

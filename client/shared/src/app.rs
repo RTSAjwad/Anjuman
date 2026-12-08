@@ -19,10 +19,10 @@ use anjuman_contracts::auth::{LoginRequest, LoginResponse, Permissions, UserResp
 use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, AttentionStudent,
     Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard,
-    DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount,
-    IntervalStats, RetentionPoint, RetentionStats, ReviewCountDay, ReviewCounts, StatBucket,
-    StateReviewCounts, StatsBundle, StatsPeriodSummary, StatsSummary, StudentDetail, StudentStats,
-    StudentStatsWithEmail, TrendPoint,
+    DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard, ExportResponse, HourBucket,
+    HourCount, HourlyStats, IntervalStats, RetentionPoint, RetentionStats, ReviewCountDay,
+    ReviewCounts, StatBucket, StateReviewCounts, StatsBundle, StatsPeriodSummary, StatsSummary,
+    StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
@@ -262,6 +262,8 @@ pub struct Model {
     pub answer_buttons_stats: Option<AnswerButtonsStats>,
     /// Anki's "Reviews" per-day counts/time graph (from `GET /stats/review-counts`).
     pub review_counts: Option<ReviewCounts>,
+    /// Anki's "Hours" per-hour breakdown (from `GET /stats/hours`).
+    pub hours_stats: Option<HourlyStats>,
     /// A human-readable error from the last stats request, if any.
     pub stats_error: Option<String>,
     /// The caller's interval/stability/difficulty stats (from `GET /stats/intervals`).
@@ -717,6 +719,10 @@ pub enum Event {
     ReviewCountsRequested {
         period: StatsPeriod,
     },
+    /// Fetch Anki's "Hours" per-hour breakdown (`GET /stats/hours`).
+    HoursRequested {
+        period: StatsPeriod,
+    },
     /// Fetch the caller's interval/stability/difficulty stats (`GET /stats/intervals`).
     IntervalsRequested,
     /// Fetch the caller's retention stats (`GET /stats/retention`).
@@ -979,6 +985,10 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    HoursResult(#[facet(opaque)] crux_http::Result<crux_http::Response<HourlyStats>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
     IntervalsResult(#[facet(opaque)] crux_http::Result<crux_http::Response<IntervalStats>>),
 
     #[serde(skip)]
@@ -1221,6 +1231,8 @@ pub struct ViewModel {
     pub answer_buttons_stats: Option<AnswerButtonsStatsView>,
     /// Anki's "Reviews" per-day counts/time graph, if loaded.
     pub review_counts: Option<ReviewCountsView>,
+    /// Anki's "Hours" per-hour breakdown, if loaded.
+    pub hours_stats: Option<HourlyStatsView>,
     /// A human-readable error from the last stats request, if any.
     pub stats_error: Option<String>,
     /// The caller's interval/stability/difficulty stats, if loaded.
@@ -2356,6 +2368,40 @@ impl From<&ReviewCounts> for ReviewCountsView {
     }
 }
 
+/// One local clock hour of Anki's "Hours" graph (Facet mirror of `HourBucket`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct HourBucketView {
+    pub hour: i64,
+    pub total: i64,
+    pub correct: i64,
+}
+
+impl From<&HourBucket> for HourBucketView {
+    fn from(b: &HourBucket) -> Self {
+        HourBucketView {
+            hour: b.hour,
+            total: b.total,
+            correct: b.correct,
+        }
+    }
+}
+
+/// Anki's "Hours" graph data (Facet mirror of `HourlyStats`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct HourlyStatsView {
+    pub period: String,
+    pub hours: Vec<HourBucketView>,
+}
+
+impl From<&HourlyStats> for HourlyStatsView {
+    fn from(s: &HourlyStats) -> Self {
+        HourlyStatsView {
+            period: s.period.as_str().to_string(),
+            hours: s.hours.iter().map(HourBucketView::from).collect(),
+        }
+    }
+}
+
 /// A histogram bucket (Facet mirror of `StatBucket`).
 #[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
 pub struct StatBucketView {
@@ -3229,6 +3275,7 @@ impl crux_core::App for Anjuman {
                 model.stats_bundle = None;
                 model.answer_buttons_stats = None;
                 model.review_counts = None;
+                model.hours_stats = None;
                 model.stats_error = None;
                 model.interval_stats = None;
                 model.interval_stats_error = None;
@@ -4328,6 +4375,33 @@ impl crux_core::App for Anjuman {
             }
 
             Event::ReviewCountsResult(Err(e)) => {
+                model.stats_extra_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::HoursRequested { period } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_extra_error = None;
+                Http::get(format!(
+                    "{API_URL}/stats/hours?period={}",
+                    period.as_str()
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .expect_json()
+                .build()
+                .then_send(Event::HoursResult)
+            }
+
+            Event::HoursResult(Ok(mut response)) => {
+                model.hours_stats = Some(response.take_body().expect("hours stats has a body"));
+                model.stats_extra_error = None;
+                render::render()
+            }
+
+            Event::HoursResult(Err(e)) => {
                 model.stats_extra_error = Some(e.to_string());
                 render::render()
             }
@@ -5867,6 +5941,7 @@ impl crux_core::App for Anjuman {
                     .as_ref()
                     .map(AnswerButtonsStatsView::from),
                 review_counts: model.review_counts.as_ref().map(ReviewCountsView::from),
+                hours_stats: model.hours_stats.as_ref().map(HourlyStatsView::from),
                 stats_error: model.stats_error.clone(),
                 interval_stats: model.interval_stats.as_ref().map(IntervalStatsView::from),
                 interval_stats_error: model.interval_stats_error.clone(),
@@ -5936,6 +6011,7 @@ impl crux_core::App for Anjuman {
                 stats_bundle: None,
                 answer_buttons_stats: None,
                 review_counts: None,
+                hours_stats: None,
                 stats_error: None,
                 interval_stats: None,
                 interval_stats_error: None,
@@ -10478,6 +10554,63 @@ mod tests {
         assert_eq!(r.days[0].day_offset, -1);
         assert_eq!(r.days[0].learn, 2);
         assert_eq!(r.days[1].young_ms, 2500);
+    }
+
+    fn hours_stats() -> HourlyStats {
+        let mut hours: Vec<HourBucket> = (0..24)
+            .map(|h| HourBucket {
+                hour: h,
+                ..Default::default()
+            })
+            .collect();
+        hours[9] = HourBucket {
+            hour: 9,
+            total: 5,
+            correct: 4,
+        };
+        hours[14] = HourBucket {
+            hour: 14,
+            total: 2,
+            correct: 1,
+        };
+        HourlyStats {
+            period: anjuman_contracts::analytics::StatsPeriod::Month,
+            hours,
+        }
+    }
+
+    /// `HoursRequested` emits `GET /stats/hours?period=…`.
+    #[test]
+    fn hours_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::HoursRequested {
+                period: StatsPeriod::ThreeMonths,
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => assert_eq!(
+                req.operation.url.as_str(),
+                "http://127.0.0.1:3000/stats/hours?period=threemonths"
+            ),
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `HoursResult(Ok)` populates `view.hours_stats` with a dense 24-slot series.
+    #[test]
+    fn hours_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(hours_stats()).build();
+        let _ = update(Event::HoursResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let h = vm.hours_stats.expect("hours_stats");
+        assert_eq!(h.period, "month");
+        assert_eq!(h.hours.len(), 24);
+        assert_eq!(h.hours[0].hour, 0);
+        assert_eq!(h.hours[9].total, 5);
+        assert_eq!(h.hours[9].correct, 4);
     }
 
     fn interval_stats() -> IntervalStats {

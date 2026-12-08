@@ -23,9 +23,9 @@ use std::str::FromStr;
 
 use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, CardStateCounts,
-    DayCount, ExportResponse, HourCount, IntervalStats, RetentionPoint, RetentionStats,
-    ReviewCountDay, ReviewCounts, StatBucket, StatsBundle, StatsPeriod, StatsPeriodSummary,
-    StatsSummary, StateReviewCounts, TrendPoint,
+    DayCount, ExportResponse, HourBucket, HourCount, HourlyStats, IntervalStats, RetentionPoint,
+    RetentionStats, ReviewCountDay, ReviewCounts, StatBucket, StatsBundle, StatsPeriod,
+    StatsPeriodSummary, StatsSummary, StateReviewCounts, TrendPoint,
 };
 
 use crate::{auth::AuthUser, state::AppState};
@@ -947,6 +947,82 @@ pub async fn review_counts(
         total_time_ms,
         days,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Hourly breakdown — Anki's "Hours" graph
+// ---------------------------------------------------------------------------
+
+/// One local clock hour's aggregate counts.
+#[derive(FromRow)]
+struct HourRow {
+    hour: i64,
+    total: i64,
+    correct: i64,
+}
+
+/// `GET /stats/hours?period=month|threemonths|year` — a dense 24-slot hourly
+/// series of review totals and correct counts (`rating > 1`), bucketed by the
+/// user's **local clock hour**, for Anki's "Hours" graph. Hour bucketing uses
+/// the timezone only (no `day_start_hour` shift). No subject filter (decision
+/// 2026-12).
+pub async fn hours(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<StatsQuery>,
+) -> Result<Json<HourlyStats>, (StatusCode, &'static str)> {
+    let period = parse_period(params.period.as_deref())?;
+    let period_days = match period {
+        StatsPeriod::Month => 30,
+        StatsPeriod::ThreeMonths => 90,
+        StatsPeriod::Year => 365,
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "period must be month, threemonths, or year",
+            ))
+        }
+    };
+
+    let (day_start_hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+    let tz = parse_tz(&tz_str);
+    // Exact local window: the most recent day boundary, N days back.
+    let since = day_start_local(Utc::now(), day_start_hour, tz) - Duration::days(period_days);
+
+    let rows: Vec<HourRow> = sqlx::query_as(
+        "SELECT \
+            CAST(EXTRACT(hour FROM (r.reviewed_at AT TIME ZONE $2)) AS BIGINT) AS hour, \
+            COUNT(*) AS total, \
+            CAST(COALESCE(SUM(CASE WHEN r.rating > 1 THEN 1 ELSE 0 END), 0) AS BIGINT) AS correct \
+         FROM reviews r \
+         WHERE r.student_id = $1 AND r.reviewed_at >= $3 \
+         GROUP BY hour",
+    )
+    .bind(claims.sub)
+    .bind(&tz_str)
+    .bind(since)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    // Dense array: exactly 24 slots, hour 0..23 ascending.
+    let mut hours: Vec<HourBucket> = (0..24)
+        .map(|h| HourBucket {
+            hour: h,
+            ..Default::default()
+        })
+        .collect();
+
+    for row in rows {
+        if !(0..24).contains(&row.hour) {
+            continue;
+        }
+        let slot = &mut hours[row.hour as usize];
+        slot.total = row.total;
+        slot.correct = row.correct;
+    }
+
+    Ok(Json(HourlyStats { period, hours }))
 }
 
 #[cfg(test)]

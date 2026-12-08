@@ -3089,6 +3089,32 @@ Replaces the current "Reviews by state" histogram.
 > land; the carve-out records the shape so this is additive, not a rewrite.
 > (Deck/note-type/tag filtering on this card is also deferred for now.)
 
+#### US-10.13 — *Hours* graph: hourly breakdown (reviews + % correct)
+
+**As** a signed-in user,
+**I want** Anki's **Hourly breakdown** graph — 24 local-clock-hour buckets with
+review totals and % correct — **so that** I can see when and how accurately I
+study across the day.
+
+Carve-out: [`docs/client/CARVEOUT_HOURLY_BREAKDOWN.md`](../client/CARVEOUT_HOURLY_BREAKDOWN.md).
+Replaces the current blended "Activity" card (streaks dropped for now; the
+Calendar/heatmap card is a later story).
+
+**Acceptance criteria**
+
+- [x] `GET /stats/hours?period=month|threemonths|year` returns a **dense** 24-slot
+      hourly series `{ hour, total, correct }` (correct = `rating > 1`), bucketed
+      by local clock hour (`reviewed_at AT TIME ZONE tz`, **no** `day_start_hour`
+      shift, matching Anki). Other periods → 400. No subject filter. *(core
+      `HoursRequested` → `view.hours_stats`.)*
+- [ ] Shell renders the 24-bar chart with the right-axis %-correct area, 1M/3M/1Y
+      ranges, per-bar sequential-blue fill, tooltip, and empty state.
+- [x] Each criterion has a `server/tests/` (or `shared` `CruxCore`) test named
+      after it.
+
+> **Deferred.** Calendar/heatmap card (later), streaks (until the Calendar card),
+> and deck/note-type/tag filtering on this card.
+
 ### Definition of done (stage 10)
 
 - Every story: `cargo build` + `cargo test` green in the affected workspace; a

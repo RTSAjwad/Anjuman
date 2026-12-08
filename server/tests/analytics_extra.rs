@@ -579,3 +579,95 @@ async fn review_counts_period_lengths() {
     let (status, _) = get(&app, "/stats/review-counts?period=today", &token).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+// ---------------------------------------------------------------------------
+// Anki "Hours" graph (hourly breakdown)
+// ---------------------------------------------------------------------------
+
+/// Insert one review at a fixed UTC clock hour, `age_days` ago.
+async fn insert_hour_review(
+    app: &common::TestApp,
+    student_id: i64,
+    card_id: i64,
+    rating: i64,
+    hour_utc: i64,
+    age_days: i64,
+) {
+    let reviewed_at = (Utc::now() - chrono::Duration::days(age_days))
+        .date_naive()
+        .and_hms_opt(hour_utc as u32, 0, 0)
+        .expect("valid hour")
+        .and_utc();
+    sqlx::query(
+        "INSERT INTO reviews (student_id, card_id, rating, reviewed_at, state_before, interval_before) \
+         VALUES ($1, $2, $3, $4, 'review', 5)",
+    )
+    .bind(student_id)
+    .bind(card_id)
+    .bind(rating)
+    .bind(reviewed_at)
+    .execute(&app.db)
+    .await
+    .expect("insert hour review");
+}
+
+fn hour_at<'a>(body: &'a Value, hour: i64) -> &'a Value {
+    body["hours"]
+        .as_array()
+        .expect("hours")
+        .iter()
+        .find(|h| h["hour"].as_i64() == Some(hour))
+        .unwrap_or_else(|| panic!("hour {hour} present in {body}"))
+}
+
+/// Hourly totals + correct counts (`rating > 1`), bucketed by local clock hour,
+/// dense 24 slots. Default prefs → UTC.
+#[tokio::test]
+async fn hours_buckets_by_local_hour() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    // 09:00 UTC → 2 reviews, 1 correct.
+    insert_hour_review(&app, uid, card, 3, 9, 1).await; // correct
+    insert_hour_review(&app, uid, card, 1, 9, 1).await; // incorrect
+    // 14:00 UTC → 1 review, correct.
+    insert_hour_review(&app, uid, card, 4, 14, 1).await;
+
+    let (status, body) = get(&app, "/stats/hours?period=month", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["period"].as_str(), Some("month"));
+    assert_eq!(body["hours"].as_array().expect("hours").len(), 24);
+    assert_eq!(body["hours"].as_array().unwrap()[0]["hour"].as_i64(), Some(0));
+
+    assert_eq!(hour_at(&body, 9)["total"].as_i64(), Some(2), "{body}");
+    assert_eq!(hour_at(&body, 9)["correct"].as_i64(), Some(1), "{body}");
+    assert_eq!(hour_at(&body, 14)["total"].as_i64(), Some(1), "{body}");
+    assert_eq!(hour_at(&body, 14)["correct"].as_i64(), Some(1), "{body}");
+}
+
+/// Dense 24 slots; reviews older than the window are excluded; Today/All
+/// rejected.
+#[tokio::test]
+async fn hours_dense_and_period_windows() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    insert_hour_review(&app, uid, card, 3, 10, 5).await; // within month
+    insert_hour_review(&app, uid, card, 3, 10, 200).await; // only within year
+
+    let (status, body) = get(&app, "/stats/hours?period=month", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hours"].as_array().unwrap().len(), 24);
+    assert_eq!(hour_at(&body, 10)["total"].as_i64(), Some(1), "{body}");
+
+    let (status, body) = get(&app, "/stats/hours?period=year", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(hour_at(&body, 10)["total"].as_i64(), Some(2), "{body}");
+
+    let (status, _) = get(&app, "/stats/hours?period=today", &token).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

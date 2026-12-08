@@ -19,10 +19,10 @@ use utoipa::{Modify, OpenApi};
 use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, AttentionStudent,
     Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard,
-    DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount,
-    IntervalStats, RetentionPoint, RetentionStats, ReviewCountDay, ReviewCounts, StatBucket,
-    StateReviewCounts, StatsBundle, StatsPeriod, StatsPeriodSummary, StatsSummary, StudentDetail,
-    StudentStats, StudentStatsWithEmail, TrendPoint,
+    DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard, ExportResponse, HourBucket,
+    HourCount, HourlyStats, IntervalStats, RetentionPoint, RetentionStats, ReviewCountDay,
+    ReviewCounts, StatBucket, StateReviewCounts, StatsBundle, StatsPeriod, StatsPeriodSummary,
+    StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, UserResponse};
 use anjuman_contracts::cards::{
@@ -153,6 +153,7 @@ impl Modify for SecurityAddon {
         stats_bundle,
         stats_answer_buttons,
         stats_review_counts,
+        stats_hours,
         stats_intervals,
         stats_retention,
         stats_activity,
@@ -195,6 +196,8 @@ impl Modify for SecurityAddon {
             AnswerButtonBucket,
             ReviewCounts,
             ReviewCountDay,
+            HourlyStats,
+            HourBucket,
             AnswerButtonCounts,
             StateReviewCounts,
             CardStateCounts,
@@ -1297,6 +1300,22 @@ fn stats_answer_buttons() {}
     )
 )]
 fn stats_review_counts() {}
+
+#[utoipa::path(
+    get,
+    path = "/stats/hours",
+    tag = "analytics",
+    operation_id = "statsHours",
+    security(("bearerAuth" = [])),
+    params(
+        ("period" = Option<String>, Query, description = "month | threemonths | year (default: month)")
+    ),
+    responses(
+        (status = 200, description = "Dense 24-slot hourly review totals + correct counts", body = HourlyStats),
+        (status = 400, description = "Invalid period", body = MessageResponse)
+    )
+)]
+fn stats_hours() {}
 
 #[utoipa::path(
     get,

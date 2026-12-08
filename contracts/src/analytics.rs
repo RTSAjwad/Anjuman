@@ -346,6 +346,29 @@ pub struct ReviewCounts {
     pub days: Vec<ReviewCountDay>,
 }
 
+/// One local clock hour's review totals for Anki's "Hours" graph.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct HourBucket {
+    /// 0..23 — start of the local clock hour.
+    pub hour: i64,
+    /// Total reviews answered in this hour within the range.
+    pub total: i64,
+    /// Reviews with `rating > 1` (Again = incorrect; Hard/Good/Easy = correct).
+    pub correct: i64,
+}
+
+/// Anki's "Hours" graph data: a **dense** 24-slot hourly series over a
+/// 1M/3M/1Y range. Hour = local clock hour (`reviewed_at AT TIME ZONE tz`),
+/// **without** the `day_start_hour` shift, matching Anki's hour-of-day graph.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct HourlyStats {
+    pub period: StatsPeriod,
+    /// Dense: exactly 24 entries, `hour` 0..23 ascending.
+    pub hours: Vec<HourBucket>,
+}
+
 /// A single histogram bucket: a value (e.g. interval days, stability days,
 /// difficulty) and the number of cards/reviews in it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
