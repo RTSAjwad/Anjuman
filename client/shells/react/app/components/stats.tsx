@@ -6,6 +6,7 @@ import type {
   AnswerButtonsStatsView,
   CardStateCountsView,
   DeckSummary,
+  FutureDueStatsView,
   HourlyStatsView,
   RetentionTableView,
   ReviewCountsView,
@@ -21,6 +22,7 @@ import {
   eventRetentionTableRequested,
   eventActivityRequested,
   eventExportRequested,
+  eventFutureDueRequested,
   eventNoteTypesRequested,
   eventTagsRequested,
   statsPeriodToday,
@@ -85,6 +87,8 @@ export function StatsScreen() {
   const [reviewRange, setReviewRange] = useState<StatsPeriod>(() => statsPeriodMonth())
   const [reviewMode, setReviewMode] = useState<"reviews" | "time">("reviews")
   const [hourPeriod, setHourPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
+  const [futureRange, setFutureRange] = useState<StatsPeriod>(() => statsPeriodMonth())
+  const [futureBacklog, setFutureBacklog] = useState(false)
   const [calYear, setCalYear] = useState<number>(() => new Date().getFullYear())
   const [deckId, setDeckId] = useState(NONE)
   const [noteTypeId, setNoteTypeId] = useState(NONE)
@@ -96,6 +100,7 @@ export function StatsScreen() {
 
   const intervalStats = view?.interval_stats ?? null
   const retentionTable = view?.retention_table ?? null
+  const futureDue = view?.future_due_stats ?? null
   const hoursStats = view?.hours_stats ?? null
   const activity = view?.activity ?? null
   const exportData = view?.export_data ?? null
@@ -144,6 +149,7 @@ export function StatsScreen() {
   useEffect(() => {
     update(eventIntervalsRequested())
     update(eventRetentionTableRequested())
+    update(eventFutureDueRequested())
     update(eventActivityRequested())
     // Populate the filter pickers (note types / tags) — otherwise empty when
     // Stats is opened from the deck list without visiting those screens.
@@ -283,11 +289,18 @@ export function StatsScreen() {
         </CardContent>
       </Card>
 
+      <FutureDueCard
+        stats={futureDue}
+        range={futureRange}
+        onRange={setFutureRange}
+        backlog={futureBacklog}
+        onBacklog={setFutureBacklog}
+      />
+
       {/* New cards — empty placeholders until implemented one by one. */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <PlaceholderCard title="Today" />
         <PlaceholderCard title="Added" />
-        <PlaceholderCard title="Future due" />
         <PlaceholderCard title="Card retrievability" />
       </div>
 
@@ -821,6 +834,191 @@ function PlaceholderCard({ title }: { title: string }) {
       </CardHeader>
       <CardContent>
         <div className="h-24" />
+      </CardContent>
+    </Card>
+  )
+}
+
+type FutureDueRange = "month" | "threemonths" | "year" | "all"
+
+type FutureDueBucket = {
+  start: number
+  end: number
+  count: number
+  cumulative: number
+}
+
+const futureDueConfig = {
+  count: { label: "Due", color: "var(--primary)" },
+  cumulative: { label: "Running total", color: "var(--muted-foreground)" },
+} satisfies ChartConfig
+
+// d3-linear `tickIncrement` approximated for day counts: snap to a 1/2/5 × 10^k
+// step. This reproduces Anki's bar widths (1 day for 1M/3M, 5 for 1Y, ~100 for
+// All, ~10 with a large backlog).
+function futureDueStep(raw: number): number {
+  if (!(raw > 0)) return 1
+  const power = Math.floor(Math.log10(raw))
+  const base = Math.pow(10, power)
+  const error = raw / base
+  const factor = error >= Math.sqrt(50) ? 10 : error >= Math.sqrt(10) ? 5 : error >= Math.sqrt(2) ? 2 : 1
+  return Math.max(1, factor * base)
+}
+
+function futureDayLabel(start: number, end: number): string {
+  if (start === end) {
+    if (start === 0) return "Today"
+    if (start === 1) return "Tomorrow"
+    if (start > 1) return `In ${start} days`
+    const ago = -start
+    return `${ago} day${ago === 1 ? "" : "s"} ago`
+  }
+  return `${start}–${end} days`
+}
+
+function futureBucketLabel(b: FutureDueBucket): string {
+  return b.start === b.end ? String(b.start) : `${b.start}–${b.end}`
+}
+
+// Bin the sparse due-by-day map client-side, matching Anki's future-due graph:
+// the backlog toggle excludes negative days; the range caps the forward extent;
+// the bucket width is a nice step over ~min(70, span) bars.
+function buildFutureDueBins(
+  stats: FutureDueStatsView,
+  range: FutureDueRange,
+  includeBacklog: boolean,
+): { buckets: FutureDueBucket[]; span: number; total: number; dueTomorrow: number } {
+  const counts = new Map<number, number>()
+  for (const d of stats.due) counts.set(Number(d.day), Number(d.count))
+  const dueTomorrow = counts.get(1) ?? 0
+
+  const days = [...counts.keys()]
+  const relevant = includeBacklog ? days : days.filter((d) => d >= 0)
+  const maxDay = relevant.length > 0 ? Math.max(...relevant) : 0
+  const xMin = includeBacklog && relevant.length > 0 ? Math.min(0, ...relevant) : 0
+  const cap =
+    range === "month" ? 31
+    : range === "threemonths" ? 90
+    : range === "year" ? 365
+    : Math.max(maxDay, 0)
+  const xMax = Math.max(cap, xMin + 1)
+  const span = xMax - xMin
+  const desiredBars = Math.min(70, Math.max(1, span))
+  const width = futureDueStep(span / desiredBars)
+  const numBuckets = Math.max(1, Math.ceil(span / width))
+
+  const buckets: FutureDueBucket[] = Array.from({ length: numBuckets }, (_, i) => {
+    const start = xMin + i * width
+    return { start, end: start + width - 1, count: 0, cumulative: 0 }
+  })
+
+  let total = 0
+  for (const [day, count] of counts.entries()) {
+    if (day < xMin || day > xMax) continue
+    const idx = Math.min(numBuckets - 1, Math.max(0, Math.floor((day - xMin) / width)))
+    buckets[idx].count += count
+    total += count
+  }
+
+  let running = 0
+  for (const b of buckets) {
+    running += b.count
+    b.cumulative = running
+  }
+
+  return { buckets, span, total, dueTomorrow }
+}
+
+function FutureDueTooltip({ active, payload }: { active?: boolean; payload?: any[] }) {
+  if (!active || !payload || payload.length === 0) return null
+  const row = payload[0].payload as FutureDueBucket
+  return (
+    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs shadow-md">
+      <div className="mb-1 font-medium">{futureDayLabel(row.start, row.end)}</div>
+      <div>{row.count} due</div>
+      <div className="text-muted-foreground">Running total: {row.cumulative}</div>
+    </div>
+  )
+}
+
+function FutureDueCard({ stats, range, onRange, backlog, onBacklog }: {
+  stats: FutureDueStatsView | null
+  range: StatsPeriod
+  onRange: (p: StatsPeriod) => void
+  backlog: boolean
+  onBacklog: (b: boolean) => void
+}) {
+  const kind = range.kind.toLowerCase()
+  const rangeKind: FutureDueRange =
+    kind === "threemonths" || kind === "year" || kind === "all" ? kind : "month"
+  const bins = stats ? buildFutureDueBins(stats, rangeKind, backlog) : null
+  const data = bins ? bins.buckets.map((b) => ({ ...b, label: futureBucketLabel(b) })) : []
+  const tickInterval = data.length > 8 ? Math.max(0, Math.ceil(data.length / 8) - 1) : 0
+  const dailyLoad = stats ? Number(stats.daily_load) : 0
+
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">Future due</CardTitle>
+          <div className="flex items-center gap-2">
+            <Button
+              variant={backlog ? "default" : "outline"}
+              size="xs"
+              disabled={!stats?.have_backlog}
+              onClick={() => onBacklog(!backlog)}
+            >
+              Backlog
+            </Button>
+            <div className="flex gap-1">
+              <PeriodButton current={range} value="month" make={statsPeriodMonth} onSelect={onRange} label="1M" />
+              <PeriodButton current={range} value="threemonths" make={statsPeriodThreeMonths} onSelect={onRange} label="3M" />
+              <PeriodButton current={range} value="year" make={statsPeriodYear} onSelect={onRange} label="1Y" />
+              <PeriodButton current={range} value="all" make={statsPeriodAll} onSelect={onRange} label="All" />
+            </div>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {!bins ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : (
+          <>
+            <ChartContainer config={futureDueConfig} className="h-[260px] w-full">
+              <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                <CartesianGrid vertical={false} />
+                <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} interval={tickInterval} />
+                <YAxis yAxisId="left" allowDecimals={false} tickLine={false} axisLine={false} width={36} />
+                <YAxis yAxisId="right" allowDecimals={false} orientation="right" tickLine={false} axisLine={false} width={40} />
+                <ChartTooltip cursor={false} content={<FutureDueTooltip />} />
+                <Bar yAxisId="left" dataKey="count" fill="var(--color-count)" isAnimationActive={false} />
+                <Area
+                  yAxisId="right"
+                  dataKey="cumulative"
+                  type="monotone"
+                  stroke="var(--color-cumulative)"
+                  fill="var(--color-cumulative)"
+                  fillOpacity={0.12}
+                  strokeWidth={1.5}
+                  isAnimationActive={false}
+                />
+              </ComposedChart>
+            </ChartContainer>
+            <div className="mt-3 grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
+              {([
+                ["Total", `${bins.total} ${bins.total === 1 ? "review" : "reviews"}`],
+                ["Average", `${Math.round(bins.total / Math.max(1, bins.span))} reviews/day`],
+                ["Due tomorrow", `${bins.dueTomorrow} ${bins.dueTomorrow === 1 ? "review" : "reviews"}`],
+                ["Daily load", `${dailyLoad} reviews/day`],
+              ] as [string, string][]).map(([label, value]) => (
+                <div key={label} className="flex items-baseline justify-between gap-3 border-b border-border/50 py-0.5 text-xs">
+                  <span className="text-muted-foreground">{label}</span>
+                  <span className="tabular-nums">{value}</span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
       </CardContent>
     </Card>
   )

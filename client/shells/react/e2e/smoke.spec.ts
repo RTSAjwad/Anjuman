@@ -86,6 +86,17 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await expect(page.getByText("Future due", { exact: true })).toBeVisible()
   await expect(page.getByText("Card retrievability", { exact: true })).toBeVisible()
 
+  // Future due card: footer stats + backlog toggle, and range switching works.
+  const futureDueCard = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText("Future due", { exact: true }) })
+  await expect(futureDueCard.getByText("Daily load", { exact: true })).toBeVisible()
+  await expect(futureDueCard.getByText("Due tomorrow", { exact: true })).toBeVisible()
+  await expect(futureDueCard.getByRole("button", { name: "Backlog", exact: true })).toBeVisible()
+  await futureDueCard.getByRole("button", { name: "3M", exact: true }).click()
+  await futureDueCard.getByRole("button", { name: "1Y", exact: true }).click()
+  await futureDueCard.getByRole("button", { name: "1M", exact: true }).click()
+
   // Retention table: caption, rows, mode pills, and the ? help tooltip.
   const retentionCard = page
     .locator('[data-slot="card"]')
