@@ -9,6 +9,7 @@ import type {
   DeckSummary,
   FutureDueStatsView,
   HourlyStatsView,
+  IntervalStatsView,
   RetentionTableView,
   RetrievabilityStatsView,
   ReviewCountsView,
@@ -320,12 +321,8 @@ export function StatsScreen() {
           kind="stability"
         />
 
-        {/* Difficulty percent histogram pending core data. */}
-        <DistributionCard
-          title="Difficulty"
-          description="The higher the difficulty, the slower stability will increase."
-          rows={intervalStats ? intervalStats.difficulty_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
-        />
+        {/* Difficulty */}
+        <DifficultyCard stats={intervalStats} />
 
         <RetrievabilityCard stats={retrievability} />
 
@@ -799,40 +796,6 @@ function ReviewCountsCard({ stats, range, onRange, mode, onMode }: {
             <div className="mt-3">
               <ReviewFacts stats={stats} mode={mode} />
             </div>
-          </>
-        )}
-      </CardContent>
-    </Card>
-  )
-}
-
-// A single Anki-style distribution card (Intervals / Stability / Difficulty):
-// a histogram of the current per-card values, optionally with an "average over
-// time" sparkline. `rows === null` means the stats fetch is still in flight.
-function DistributionCard({ title, description, rows, trend }: {
-  title: string
-  description?: string
-  rows: { label: string; count: number }[] | null
-  trend?: number[] | null
-}) {
-  return (
-    <Card size="sm">
-      <CardHeader>
-        <CardTitle className="text-sm">{title}</CardTitle>
-        {description ? <CardDescription>{description}</CardDescription> : null}
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        {rows === null ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : (
-          <>
-            <Histogram rows={rows} />
-            {trend && trend.length > 0 ? (
-              <div>
-                <h4 className="mb-1 text-xs font-medium text-muted-foreground">Average over time</h4>
-                <Sparkline points={trend} />
-              </div>
-            ) : null}
           </>
         )}
       </CardContent>
@@ -1535,6 +1498,82 @@ function RetrievabilityCard({ stats }: { stats: RetrievabilityStatsView | null }
   )
 }
 
+function DifficultyTooltip({ active, payload }: { active?: boolean; payload?: any[] }) {
+  if (!active || !payload || payload.length === 0) return null
+  const row = payload[0].payload as { start: number; end: number; count: number }
+  const range = row.start === row.end ? `${row.start}%` : `${row.start}%~${row.end}%`
+  return (
+    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs shadow-md">
+      <div className="font-medium">
+        {row.count} {row.count === 1 ? "card" : "cards"} with {range} difficulty
+      </div>
+    </div>
+  )
+}
+
+// Anki's Card difficulty: percent histogram (RdYlGn), 50%/95%/100%/All ranges,
+// median difficulty as a percentage beneath.
+function DifficultyCard({ stats }: { stats: IntervalStatsView | null }) {
+  const [mode, setMode] = useState<PctMode>("p100")
+  const map = new Map<number, number>()
+  if (stats) {
+    for (const b of stats.difficulty_percent_distribution) {
+      const p = Math.min(100, Math.max(0, Number(b.value)))
+      map.set(p, (map.get(p) ?? 0) + Number(b.count))
+    }
+  }
+  const domain = pctRangeDomain(map, mode)
+  const { bins } = binStatMap(map, domain)
+  const bars = bins.map((b) => ({
+    label: b.start === b.end ? String(b.start) : `${b.start}-${b.end}`,
+    start: b.start,
+    end: b.end,
+    count: b.count,
+    color: retrievabilityColor((b.start + b.end) / 2),
+  }))
+  const hasData = bars.some((b) => b.count > 0)
+  const median = stats ? Math.round(Number(stats.difficulty_median_percent)) : 0
+
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">Difficulty</CardTitle>
+          <div className="flex gap-1">
+            <Button variant={mode === "p50" ? "default" : "outline"} size="xs" onClick={() => setMode("p50")}>50%</Button>
+            <Button variant={mode === "p95" ? "default" : "outline"} size="xs" onClick={() => setMode("p95")}>95%</Button>
+            <Button variant={mode === "p100" ? "default" : "outline"} size="xs" onClick={() => setMode("p100")}>100%</Button>
+            <Button variant={mode === "all" ? "default" : "outline"} size="xs" onClick={() => setMode("all")}>All</Button>
+          </div>
+        </div>
+        <CardDescription>The higher the difficulty, the slower stability will increase.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        {!stats ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : !hasData ? (
+          <p className="text-sm text-muted-foreground">No cards.</p>
+        ) : (
+          <ChartContainer config={retrievabilityConfig} className="h-[220px] w-full">
+            <BarChart data={bars} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+              <CartesianGrid vertical={false} />
+              <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} interval="preserveStartEnd" />
+              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={32} />
+              <ChartTooltip cursor={false} content={<DifficultyTooltip />} />
+              <Bar dataKey="count" isAnimationActive={false} radius={[2, 2, 0, 0]}>
+                {bars.map((b, i) => (
+                  <Cell key={i} fill={b.color} />
+                ))}
+              </Bar>
+            </BarChart>
+          </ChartContainer>
+        )}
+        <p className="text-xs text-muted-foreground">Median difficulty: {median}%</p>
+      </CardContent>
+    </Card>
+  )
+}
+
 const RETENTION_PERIODS: { period: string; label: string }[] = [
   { period: "today", label: "Today" },
   { period: "yesterday", label: "Yesterday" },
@@ -1930,41 +1969,7 @@ function CalendarCard({ stats, year, onYear }: {
   )
 }
 
-// --- small presentational helpers -----------------------------------------
 
-function Histogram({ rows }: { rows: { label: string; count: number }[] }) {
-  const max = Math.max(1, ...rows.map((r) => r.count))
-  if (rows.length === 0) return <p className="text-sm text-muted-foreground">No data.</p>
-  return (
-    <div className="flex flex-col gap-1">
-      {rows.map((r) => (
-        <div key={r.label} className="flex items-center gap-2 text-xs">
-          <span className="w-20 shrink-0 truncate text-muted-foreground">{r.label}</span>
-          <div className="h-3 flex-1 overflow-hidden rounded-sm bg-muted">
-            <div className="h-full rounded-sm bg-primary" style={{ width: `${(r.count / max) * 100}%` }} />
-          </div>
-          <span className="w-10 shrink-0 text-right tabular-nums">{r.count}</span>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function Sparkline({ points, height = 32 }: { points: number[]; height?: number }) {
-  if (points.length === 0) return <p className="text-sm text-muted-foreground">No data.</p>
-  const max = Math.max(...points.map((p) => Math.abs(p)), 0.0001)
-  return (
-    <div className="flex items-end gap-0.5" style={{ height }}>
-      {points.map((p, i) => (
-        <div
-          key={i}
-          className="w-full rounded-sm bg-primary/70"
-          style={{ height: `${Math.max(2, Math.round((Math.abs(p) / max) * height))}px` }}
-        />
-      ))}
-    </div>
-  )
-}
 
 
 
