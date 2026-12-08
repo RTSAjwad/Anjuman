@@ -2354,15 +2354,24 @@ Answer-key bindings are form-factor specific (shell-owned).
 
 **Acceptance criteria**
 
-- [ ] `Event::PreferencesRequested` emits `GET /preferences`; results populate a
-      `PreferencesView`.
-- [ ] `Event::PreferencesSave` emits `PATCH /preferences` with the changed fields.
-- [ ] Each criterion has a `shared` test named after it.
+- [x] `Event::PreferencesRequested` emits `GET /preferences`; results populate a
+      `PreferencesView`. *(core `9327c6d`.)*
+- [x] `Event::PreferencesSave` emits `PATCH /preferences` with the changed fields.
+      *(echoes the server-returned values back into `view.preferences`.)*
+- [x] Each criterion has a `shared` test named after it. *(`preferences_requested_emits_get`,
+      `preferences_result_populates_view`, `preferences_save_emits_patch_with_body`,
+      `preferences_saved_updates_view`, `preferences_error_surfaces`.)*
 
 **Shell contract**
 
-- [ ] Render the settings screen (server prefs + client-only form-factor items
-      like theme/answer keys), forward save.
+- [x] Render the settings screen (server prefs + client-only form-factor items
+      like theme/answer keys), forward save. *(shell `settings-dialog.tsx`: a
+      Preferences dialog on the sidebar account menu — Scheduling form wired to
+      `PreferencesRequested`/`PreferencesSave`, plus a client-only Appearance/
+      Theme section. Answer-keys deferred until study keyboard shortcuts land
+      (US-4.17/4.18). Verified live via the Playwright smoke harness.)*
+
+**Status — done (2026-12).** Core `9327c6d` + shell `settings-dialog.tsx`.
 
 ---
 
