@@ -86,6 +86,14 @@ body {
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
+  /* Anki card-state colors (light) */
+  --state-new: #2196f3;
+  --state-learning: #ff9800;
+  --state-relearning: #f44336;
+  --state-young: #66bb6a;
+  --state-mature: #2e7d32;
+  --state-suspended: #fbc02d;
+  --state-buried: #9e9e9e;
   --radius: 0.625rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
@@ -121,6 +129,14 @@ body {
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
+  /* Anki card-state colors (dark) */
+  --state-new: #4dabf5;
+  --state-learning: #ffb74d;
+  --state-relearning: #ef5350;
+  --state-young: #81c784;
+  --state-mature: #43a047;
+  --state-suspended: #ffd54f;
+  --state-buried: #b0bec5;
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.488 0.243 264.376);
