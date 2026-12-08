@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import type {
   ActivityStatsView,
   CardDifficultyReportView,
+  CardStateCountsView,
   DeckSummary,
   IntervalStatsView,
   RetentionStatsView,
@@ -52,6 +53,15 @@ import {
   SelectValue,
 } from "~/components/ui/select"
 import { cn } from "~/lib/utils"
+import { Pie, PieChart } from "recharts"
+import {
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+  ChartLegend,
+  ChartLegendContent,
+  type ChartConfig,
+} from "~/components/ui/chart"
 
 const NONE = "__none__"
 
@@ -304,6 +314,42 @@ function StatBox({ label, value }: { label: string; value: string }) {
   )
 }
 
+const cardStateConfig = {
+  new: { label: "New", color: "var(--chart-1)" },
+  learning: { label: "Learning", color: "var(--chart-2)" },
+  review: { label: "Review", color: "var(--chart-3)" },
+  relearning: { label: "Relearning", color: "var(--chart-4)" },
+  suspended: { label: "Suspended", color: "var(--chart-5)" },
+  buried: { label: "Buried", color: "var(--muted-foreground)" },
+} satisfies ChartConfig
+
+function CardCountsPie({ counts }: { counts: CardStateCountsView }) {
+  const data = [
+    { state: "new", value: Number(counts.new_count) },
+    { state: "learning", value: Number(counts.learning) },
+    { state: "review", value: Number(counts.review) },
+    { state: "relearning", value: Number(counts.relearning) },
+    { state: "suspended", value: Number(counts.suspended) },
+    { state: "buried", value: Number(counts.buried) },
+  ]
+    .filter((d) => d.value > 0)
+    .map((d) => ({ ...d, fill: `var(--color-${d.state})` }))
+
+  if (data.length === 0) {
+    return <p className="text-sm text-muted-foreground">No cards.</p>
+  }
+
+  return (
+    <ChartContainer config={cardStateConfig} className="mx-auto h-[180px] w-full">
+      <PieChart>
+        <ChartTooltip cursor={false} content={<ChartTooltipContent hideLabel />} />
+        <Pie data={data} dataKey="value" nameKey="state" innerRadius={45} strokeWidth={2} isAnimationActive={false} />
+        <ChartLegend content={<ChartLegendContent nameKey="state" />} className="flex-wrap" />
+      </PieChart>
+    </ChartContainer>
+  )
+}
+
 function SummarySection({ stats }: { stats: StatsSummaryView }) {
   return (
     <div className="flex flex-col gap-3">
@@ -343,16 +389,7 @@ function SummarySection({ stats }: { stats: StatsSummaryView }) {
         <Card size="sm">
           <CardHeader><CardTitle className="text-sm">Card counts</CardTitle></CardHeader>
           <CardContent>
-            <Histogram
-              rows={[
-                { label: "New", count: Number(stats.card_counts.new_count) },
-                { label: "Learning", count: Number(stats.card_counts.learning) },
-                { label: "Review", count: Number(stats.card_counts.review) },
-                { label: "Relearning", count: Number(stats.card_counts.relearning) },
-                { label: "Suspended", count: Number(stats.card_counts.suspended) },
-                { label: "Buried", count: Number(stats.card_counts.buried) },
-              ]}
-            />
+            <CardCountsPie counts={stats.card_counts} />
           </CardContent>
         </Card>
       </div>
