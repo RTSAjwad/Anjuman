@@ -12,24 +12,46 @@ import { BrowserScreen as BrowserView } from "./browser";
 import { NoteTypesScreen as NoteTypesScreenView } from "./note-types";
 import { ClassesScreen as ClassesScreenView } from "./classes";
 import { DashboardScreen as DashboardScreenView } from "./dashboard";
+import { StatsScreen as StatsScreenView } from "./stats";
+import { Tabs, TabsList, TabsTrigger } from "~/components/ui/tabs";
 
 export function DeckListScreen() {
   const { view, update } = useCore();
   const [manageDeckId, setManageDeckId] = useState<bigint | null>(null);
+  const [tab, setTab] = useState<"decks" | "stats">("decks");
 
   return (
-    <div className="h-full overflow-y-auto p-4">
-      <DeckTree
-        decks={view?.decks ?? []}
-        error={view?.decks_error ?? null}
-        canManageDecks={view?.permissions.can_manage_decks ?? false}
-        onOpenDeck={(id) => update(eventOpenDeck(id))}
-        onOpenOptions={(id) => update(eventOpenDeckOptions(id))}
-        onDeleteDeck={(id, cascade) => update(eventDeckDelete(id, cascade))}
-        onUpdateDeck={(id, title, description) => update(eventDeckUpdate(id, title, description))}
-        onMoveDeck={(id, parentId) => update(eventDeckMove(id, parentId))}
-        onManageDeck={(id) => setManageDeckId(id)}
-      />
+    <div className="flex h-full flex-col">
+      <div className="flex shrink-0 items-center gap-2 border-b px-4 py-2">
+        <Tabs
+          value={tab}
+          onValueChange={(v) => {
+            if (v === "decks" || v === "stats") setTab(v);
+          }}
+        >
+          <TabsList>
+            <TabsTrigger value="decks">Decks</TabsTrigger>
+            <TabsTrigger value="stats">Stats</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        {tab === "stats" ? (
+          <StatsScreenView />
+        ) : (
+          <DeckTree
+            decks={view?.decks ?? []}
+            error={view?.decks_error ?? null}
+            canManageDecks={view?.permissions.can_manage_decks ?? false}
+            onOpenDeck={(id) => update(eventOpenDeck(id))}
+            onOpenOptions={(id) => update(eventOpenDeckOptions(id))}
+            onDeleteDeck={(id, cascade) => update(eventDeckDelete(id, cascade))}
+            onUpdateDeck={(id, title, description) => update(eventDeckUpdate(id, title, description))}
+            onMoveDeck={(id, parentId) => update(eventDeckMove(id, parentId))}
+            onManageDeck={(id) => setManageDeckId(id)}
+          />
+        )}
+      </div>
       <DeckCollaboratorsDialog
         deckId={manageDeckId}
         canManageDecks={view?.permissions.can_manage_decks ?? false}

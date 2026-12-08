@@ -1,0 +1,546 @@
+"use client"
+
+import { useEffect, useRef, useState } from "react"
+import type {
+  ActivityStatsView,
+  CardDifficultyReportView,
+  DeckSummary,
+  IntervalStatsView,
+  RetentionStatsView,
+  StatsPeriod,
+  StatsSummaryView,
+} from "shared_types/app"
+import {
+  StatsFilter as StatsFilterCtor,
+  eventStatsRequested,
+  eventIntervalsRequested,
+  eventRetentionRequested,
+  eventActivityRequested,
+  eventExportRequested,
+  eventCardDifficultyRequested,
+  eventNoteTypesRequested,
+  eventTagsRequested,
+  statsPeriodToday,
+  statsPeriodMonth,
+  statsPeriodAll,
+} from "shared_types/app"
+import { useCore } from "../lib/core-provider.client"
+import { Button } from "~/components/ui/button"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "~/components/ui/card"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "~/components/ui/table"
+import { Badge } from "~/components/ui/badge"
+import { Label } from "~/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select"
+import { cn } from "~/lib/utils"
+
+const NONE = "__none__"
+
+function pct(value: number): string {
+  return `${Math.round(value * 100)}%`
+}
+
+function fmtTime(totalSeconds: bigint): string {
+  const s = Number(totalSeconds)
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  return h > 0 ? `${h}h ${m}m` : `${m}m`
+}
+
+function flattenDecks(decks: DeckSummary[], depth = 0): { id: bigint; title: string; depth: number }[] {
+  const out: { id: bigint; title: string; depth: number }[] = []
+  for (const d of decks) {
+    out.push({ id: d.id, title: d.title, depth })
+    out.push(...flattenDecks(d.children, depth + 1))
+  }
+  return out
+}
+
+export function StatsScreen() {
+  const { view, update } = useCore()
+
+  const [period, setPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
+  const [deckId, setDeckId] = useState(NONE)
+  const [noteTypeId, setNoteTypeId] = useState(NONE)
+  const [tag, setTag] = useState(NONE)
+
+  const [diffDeckId, setDiffDeckId] = useState(NONE)
+  // Tracks a pending CSV export so we only download once the data arrives.
+  const [pendingExport, setPendingExport] = useState(false)
+  const lastExportedAt = useRef(0)
+
+  const stats = view?.stats ?? null
+  const intervalStats = view?.interval_stats ?? null
+  const retention = view?.retention_stats ?? null
+  const activity = view?.activity ?? null
+  const exportData = view?.export_data ?? null
+  const cardDifficulty = view?.card_difficulty ?? null
+
+  // Summary + filters: re-fire whenever the period or any filter changes (this
+  // also covers the initial mount fetch).
+  useEffect(() => {
+    if (!view) return
+    const filter = new StatsFilterCtor(
+      deckId === NONE ? null : BigInt(deckId),
+      noteTypeId === NONE ? null : BigInt(noteTypeId),
+      tag === NONE ? null : tag,
+    )
+    update(eventStatsRequested(period, filter))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [period, deckId, noteTypeId, tag])
+
+  // Filter-less sections: fetch once on mount.
+  useEffect(() => {
+    update(eventIntervalsRequested())
+    update(eventRetentionRequested())
+    update(eventActivityRequested())
+    // Populate the filter pickers (note types / tags) — otherwise empty when
+    // Stats is opened from the deck list without visiting those screens.
+    update(eventNoteTypesRequested())
+    update(eventTagsRequested())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Trigger the CSV download once the export payload lands.
+  useEffect(() => {
+    if (!pendingExport || !exportData) return
+    if (exportData.csv.length === 0) {
+      setPendingExport(false)
+      return
+    }
+    const at = Date.now()
+    if (at - lastExportedAt.current < 500) return
+    lastExportedAt.current = at
+    const blob = new Blob([exportData.csv], { type: "text/csv;charset=utf-8" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = exportData.filename || "anjuman-stats.csv"
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    setPendingExport(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exportData, pendingExport])
+
+  if (!view) return null
+
+  const decks = flattenDecks(view.decks)
+  const error = view.stats_error
+  const extraError = view.stats_extra_error
+  const canAnalytics = view.permissions.can_view_analytics
+
+  return (
+    <div className="flex flex-col gap-4">
+      {/* Period + filters + export */}
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="flex gap-1">
+          <PeriodButton current={period} value="today" make={statsPeriodToday} onSelect={setPeriod} label="Today" />
+          <PeriodButton current={period} value="month" make={statsPeriodMonth} onSelect={setPeriod} label="This Month" />
+          <PeriodButton current={period} value="all" make={statsPeriodAll} onSelect={setPeriod} label="All" />
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label className="text-xs text-muted-foreground">Deck</Label>
+          <Select
+            items={[{ value: NONE, label: "All decks" }, ...decks.map((d) => ({ value: String(d.id), label: `${"— ".repeat(d.depth)}${d.title}` }))]}
+            value={deckId}
+            onValueChange={(v) => { if (v !== null) setDeckId(v) }}
+          >
+            <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value={NONE}>All decks</SelectItem>
+                {decks.map((d) => (
+                  <SelectItem key={String(d.id)} value={String(d.id)}>
+                    {"— ".repeat(d.depth)}{d.title}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label className="text-xs text-muted-foreground">Note type</Label>
+          <Select
+            items={[{ value: NONE, label: "All note types" }, ...view.note_types.map((n) => ({ value: String(n.id), label: n.name }))]}
+            value={noteTypeId}
+            onValueChange={(v) => { if (v !== null) setNoteTypeId(v) }}
+          >
+            <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value={NONE}>All note types</SelectItem>
+                {view.note_types.map((n) => (
+                  <SelectItem key={String(n.id)} value={String(n.id)}>{n.name}</SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label className="text-xs text-muted-foreground">Tag</Label>
+          <Select
+            items={[{ value: NONE, label: "All tags" }, ...view.tags.map((t) => ({ value: t.name, label: t.name }))]}
+            value={tag}
+            onValueChange={(v) => { if (v !== null) setTag(v) }}
+          >
+            <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value={NONE}>All tags</SelectItem>
+                {view.tags.map((t) => (
+                  <SelectItem key={t.name} value={t.name}>{t.name}</SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
+        <Button
+          variant="outline"
+          onClick={() => { setPendingExport(true); update(eventExportRequested(period)) }}
+        >
+          Export CSV
+        </Button>
+      </div>
+
+      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      {extraError ? <p className="text-sm text-destructive">{extraError}</p> : null}
+
+      {stats ? <SummarySection stats={stats} /> : <p className="text-sm text-muted-foreground">Loading stats…</p>}
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {intervalStats ? <IntervalSection stats={intervalStats} /> : null}
+        {retention ? <RetentionSection stats={retention} /> : null}
+      </div>
+
+      {activity ? <ActivitySection stats={activity} /> : null}
+
+      {canAnalytics ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Per-card difficulty</CardTitle>
+            <CardDescription>Teacher report — decks you own. Stuck cards are highlighted.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs text-muted-foreground">Deck</Label>
+              <Select
+                items={[{ value: NONE, label: "Select a deck…" }, ...decks.map((d) => ({ value: String(d.id), label: `${"— ".repeat(d.depth)}${d.title}` }))]}
+                value={diffDeckId}
+                onValueChange={(v) => {
+                  if (v === null) return
+                  setDiffDeckId(v)
+                  if (v !== NONE) update(eventCardDifficultyRequested(BigInt(v)))
+                }}
+              >
+                <SelectTrigger className="w-56"><SelectValue placeholder="Select a deck…" /></SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {decks.map((d) => (
+                      <SelectItem key={String(d.id)} value={String(d.id)}>
+                        {"— ".repeat(d.depth)}{d.title}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+            {cardDifficulty ? <DifficultyTable report={cardDifficulty} /> : null}
+          </CardContent>
+        </Card>
+      ) : null}
+    </div>
+  )
+}
+
+function PeriodButton({
+  current, value, make, onSelect, label,
+}: {
+  current: StatsPeriod
+  value: "today" | "month" | "all"
+  make: () => StatsPeriod
+  onSelect: (p: StatsPeriod) => void
+  label: string
+}) {
+  return (
+    <Button
+      variant={current.kind.toLowerCase() === value ? "default" : "outline"}
+      size="sm"
+      onClick={() => onSelect(make())}
+    >
+      {label}
+    </Button>
+  )
+}
+
+function StatBox({ label, value }: { label: string; value: string }) {
+  return (
+    <Card size="sm">
+      <CardContent className="flex flex-col gap-0.5">
+        <span className="text-xs text-muted-foreground">{label}</span>
+        <span className="text-lg font-semibold">{value}</span>
+      </CardContent>
+    </Card>
+  )
+}
+
+function SummarySection({ stats }: { stats: StatsSummaryView }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <StatBox label="Reviews" value={stats.reviews.toString()} />
+        <StatBox label="Time spent" value={fmtTime(stats.time_spent_seconds)} />
+        <StatBox label="Avg rating" value={stats.average_rating > 0 ? stats.average_rating.toFixed(2) : "—"} />
+        <StatBox label="Cards" value={stats.card_counts.total.toString()} />
+      </div>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <Card size="sm">
+          <CardHeader><CardTitle className="text-sm">Answer buttons</CardTitle></CardHeader>
+          <CardContent>
+            <Histogram
+              rows={[
+                { label: "Again", count: Number(stats.answer_buttons.again) },
+                { label: "Hard", count: Number(stats.answer_buttons.hard) },
+                { label: "Good", count: Number(stats.answer_buttons.good) },
+                { label: "Easy", count: Number(stats.answer_buttons.easy) },
+              ]}
+            />
+          </CardContent>
+        </Card>
+        <Card size="sm">
+          <CardHeader><CardTitle className="text-sm">Reviews by state</CardTitle></CardHeader>
+          <CardContent>
+            <Histogram
+              rows={[
+                { label: "New", count: Number(stats.state_reviews.new_count) },
+                { label: "Learning", count: Number(stats.state_reviews.learning) },
+                { label: "Review", count: Number(stats.state_reviews.review) },
+                { label: "Relearning", count: Number(stats.state_reviews.relearning) },
+              ]}
+            />
+          </CardContent>
+        </Card>
+        <Card size="sm">
+          <CardHeader><CardTitle className="text-sm">Card counts</CardTitle></CardHeader>
+          <CardContent>
+            <Histogram
+              rows={[
+                { label: "New", count: Number(stats.card_counts.new_count) },
+                { label: "Learning", count: Number(stats.card_counts.learning) },
+                { label: "Review", count: Number(stats.card_counts.review) },
+                { label: "Relearning", count: Number(stats.card_counts.relearning) },
+                { label: "Suspended", count: Number(stats.card_counts.suspended) },
+                { label: "Buried", count: Number(stats.card_counts.buried) },
+              ]}
+            />
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  )
+}
+
+function IntervalSection({ stats }: { stats: IntervalStatsView }) {
+  const dists = [
+    { title: "Interval (days)", buckets: stats.interval_distribution },
+    { title: "Stability (days)", buckets: stats.stability_distribution },
+    { title: "Difficulty", buckets: stats.difficulty_distribution },
+  ]
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Interval / stability / difficulty</CardTitle>
+        <CardDescription>Current card distributions.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        {dists.map((d) => (
+          <div key={d.title}>
+            <h4 className="mb-1 text-xs font-medium text-muted-foreground">{d.title}</h4>
+            <Histogram rows={d.buckets.map((b) => ({ label: b.value.toString(), count: Number(b.count) }))} />
+          </div>
+        ))}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <h4 className="mb-1 text-xs font-medium text-muted-foreground">Interval trend (avg)</h4>
+            <Sparkline points={stats.interval_trend.map((p) => p.average)} />
+          </div>
+          <div>
+            <h4 className="mb-1 text-xs font-medium text-muted-foreground">Stability trend (avg)</h4>
+            <Sparkline points={stats.stability_trend.map((p) => p.average)} />
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+function RetentionSection({ stats }: { stats: RetentionStatsView }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Retention</CardTitle>
+        <CardDescription>
+          {stats.overall_retention > 0 ? `${pct(stats.overall_retention)} (approximate)` : "—"} ·{" "}
+          {stats.total_reviews.toString()} reviews
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {stats.series.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No reviews in this period.</p>
+        ) : (
+          <Sparkline points={stats.series.map((p) => p.retention)} height={48} />
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function ActivitySection({ stats }: { stats: ActivityStatsView }) {
+  const byHour = Array.from({ length: 24 }, (_, h) => {
+    const hit = stats.hourly.find((x) => Number(x.hour) === h)
+    return { label: String(h), count: hit ? Number(hit.count) : 0 }
+  })
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Activity</CardTitle>
+        <CardDescription>
+          Streak: {stats.current_streak.toString()} days (longest {stats.longest_streak.toString()})
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <div>
+          <h4 className="mb-1 text-xs font-medium text-muted-foreground">By hour (local)</h4>
+          <div className="flex items-end gap-0.5">
+            {byHour.map((b, i) => {
+              const max = Math.max(1, ...byHour.map((x) => x.count))
+              const h = Math.round((b.count / max) * 48)
+              return (
+                <div
+                  key={i}
+                  title={`${b.label}:00 — ${b.count}`}
+                  className="w-full rounded-sm bg-primary/70"
+                  style={{ height: `${Math.max(2, h)}px` }}
+                />
+              )
+            })}
+          </div>
+        </div>
+        <div>
+          <h4 className="mb-1 text-xs font-medium text-muted-foreground">Calendar (reviews per day)</h4>
+          <HeatStrip days={stats.daily} />
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+function DifficultyTable({ report }: { report: CardDifficultyReportView }) {
+  if (report.cards.length === 0) {
+    return <p className="text-sm text-muted-foreground">No reviews for this deck yet.</p>
+  }
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Card</TableHead>
+          <TableHead className="text-right">Again</TableHead>
+          <TableHead className="text-right">Lapses</TableHead>
+          <TableHead className="text-right">Reviews</TableHead>
+          <TableHead className="text-right">Retention</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {report.cards.map((c) => (
+          <TableRow key={String(c.card_id)} className={cn(c.stuck && "bg-destructive/10")}>
+            <TableCell className="max-w-md truncate font-medium">{c.front}</TableCell>
+            <TableCell className="text-right">{c.again_count.toString()}</TableCell>
+            <TableCell className="text-right">{c.lapses.toString()}</TableCell>
+            <TableCell className="text-right">{c.reviews.toString()}</TableCell>
+            <TableCell className="text-right">
+              {c.retention > 0 ? pct(c.retention) : "—"}
+              {c.stuck ? <Badge variant="outline" className="ml-2">Stuck</Badge> : null}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  )
+}
+
+// --- small presentational helpers -----------------------------------------
+
+function Histogram({ rows }: { rows: { label: string; count: number }[] }) {
+  const max = Math.max(1, ...rows.map((r) => r.count))
+  if (rows.length === 0) return <p className="text-sm text-muted-foreground">No data.</p>
+  return (
+    <div className="flex flex-col gap-1">
+      {rows.map((r) => (
+        <div key={r.label} className="flex items-center gap-2 text-xs">
+          <span className="w-20 shrink-0 truncate text-muted-foreground">{r.label}</span>
+          <div className="h-3 flex-1 overflow-hidden rounded-sm bg-muted">
+            <div className="h-full rounded-sm bg-primary" style={{ width: `${(r.count / max) * 100}%` }} />
+          </div>
+          <span className="w-10 shrink-0 text-right tabular-nums">{r.count}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Sparkline({ points, height = 32 }: { points: number[]; height?: number }) {
+  if (points.length === 0) return <p className="text-sm text-muted-foreground">No data.</p>
+  const max = Math.max(...points.map((p) => Math.abs(p)), 0.0001)
+  return (
+    <div className="flex items-end gap-0.5" style={{ height }}>
+      {points.map((p, i) => (
+        <div
+          key={i}
+          className="w-full rounded-sm bg-primary/70"
+          style={{ height: `${Math.max(2, Math.round((Math.abs(p) / max) * height))}px` }}
+        />
+      ))}
+    </div>
+  )
+}
+
+function HeatStrip({ days }: { days: { date: string; reviews: bigint }[] }) {
+  if (days.length === 0) return <p className="text-sm text-muted-foreground">No activity.</p>
+  const max = Math.max(1, ...days.map((d) => Number(d.reviews)))
+  return (
+    <div className="flex flex-wrap gap-0.5">
+      {days.map((d) => {
+        const intensity = Number(d.reviews) / max
+        return (
+          <div
+            key={d.date}
+            title={`${d.date}: ${d.reviews.toString()}`}
+            className="size-3 rounded-[2px] bg-primary"
+            style={{ opacity: 0.15 + intensity * 0.85 }}
+          />
+        )
+      })}
+    </div>
+  )
+}
+

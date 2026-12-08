@@ -41,6 +41,8 @@ function attentionReasonLabel(reason: string): string {
       return "Inactive 7+ days"
     case "low_retention":
       return "Low retention"
+    case "high_lapse":
+      return "High lapses"
     default:
       return reason
   }
@@ -159,6 +161,11 @@ export function DashboardScreen({
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
+              {classAnalytics.anomaly ? (
+                <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  {classAnalytics.anomaly}
+                </p>
+              ) : null}
               {classAnalytics.students.length > 0 ? (
                 <div>
                   <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">Students</h4>
@@ -200,6 +207,41 @@ export function DashboardScreen({
                         <span className="shrink-0 text-xs text-muted-foreground">
                           {c.avg_rating.toFixed(2)} · {formatInt(c.total_reviews)} reviews
                         </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {classAnalytics.retention_series.length > 0 ? (
+                <div>
+                  <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">Retention trend</h4>
+                  <BarStrip points={classAnalytics.retention_series.map((p) => p.retention)} />
+                </div>
+              ) : null}
+
+              <div>
+                <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">Student card states</h4>
+                <CountsRow
+                  counts={[
+                    { label: "New", value: classAnalytics.student_state_distribution.new_count },
+                    { label: "Learning", value: classAnalytics.student_state_distribution.learning },
+                    { label: "Review", value: classAnalytics.student_state_distribution.review },
+                    { label: "Relearning", value: classAnalytics.student_state_distribution.relearning },
+                    { label: "Suspended", value: classAnalytics.student_state_distribution.suspended },
+                    { label: "Buried", value: classAnalytics.student_state_distribution.buried },
+                  ]}
+                />
+              </div>
+
+              {classAnalytics.deck_coverage.length > 0 ? (
+                <div>
+                  <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">Deck coverage</h4>
+                  <ul className="flex flex-col gap-1">
+                    {classAnalytics.deck_coverage.map((d) => (
+                      <li key={String(d.deck_id)} className="flex items-center justify-between gap-2 px-2 text-sm">
+                        <span className="truncate">{d.deck_title}</span>
+                        <span className="shrink-0 text-xs text-muted-foreground">{formatInt(d.card_count)} cards</span>
                       </li>
                     ))}
                   </ul>
@@ -283,6 +325,23 @@ export function DashboardScreen({
                 </Table>
               </div>
             ) : null}
+
+            {studentDetail.attention.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-medium text-muted-foreground">Attention:</span>
+                {studentDetail.attention.map((a) => (
+                  <Badge key={a} variant="outline">{attentionReasonLabel(a)}</Badge>
+                ))}
+              </div>
+            ) : null}
+
+            {studentDetail.per_deck.length > 0 ? (
+              <BreakdownTable title="By deck" rows={studentDetail.per_deck} />
+            ) : null}
+
+            {studentDetail.per_note_type.length > 0 ? (
+              <BreakdownTable title="By note type" rows={studentDetail.per_note_type} />
+            ) : null}
           </CardContent>
         </Card>
       ) : null}
@@ -316,6 +375,60 @@ function StatCard({ label, value }: { label: string; value: string }) {
         <span className="text-lg font-semibold">{value}</span>
       </CardContent>
     </Card>
+  )
+}
+
+function BarStrip({ points }: { points: number[] }) {
+  if (points.length === 0) return null
+  const max = Math.max(...points.map((p) => Math.abs(p)), 0.0001)
+  return (
+    <div className="flex h-12 items-end gap-0.5">
+      {points.map((p, i) => (
+        <div
+          key={i}
+          className="w-full rounded-sm bg-primary/70"
+          style={{ height: `${Math.max(2, Math.round((Math.abs(p) / max) * 48))}px` }}
+        />
+      ))}
+    </div>
+  )
+}
+
+function CountsRow({ counts }: { counts: { label: string; value: bigint }[] }) {
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+      {counts.map((c) => (
+        <span key={c.label} className="text-muted-foreground">
+          {c.label}: <span className="font-medium text-foreground">{c.value.toString()}</span>
+        </span>
+      ))}
+    </div>
+  )
+}
+
+function BreakdownTable({ title, rows }: { title: string; rows: { label: string; reviews: bigint; retention: number }[] }) {
+  return (
+    <div>
+      <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">{title}</h4>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{title.replace("By ", "")}</TableHead>
+            <TableHead className="text-right">Reviews</TableHead>
+            <TableHead className="text-right">Retention</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.label}>
+              <TableCell className="font-medium">{r.label}</TableCell>
+              <TableCell className="text-right">{r.reviews.toString()}</TableCell>
+              <TableCell className="text-right">{r.retention > 0 ? pct(r.retention) : "—"}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
   )
 }
 
