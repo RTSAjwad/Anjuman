@@ -44,7 +44,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
-import { LibraryIcon, TableIcon, NotebookPenIcon, UsersIcon, LogOutIcon, LayoutDashboardIcon } from "lucide-react";
+import { LibraryIcon, TableIcon, NotebookPenIcon, UsersIcon, LogOutIcon, LayoutDashboardIcon, SettingsIcon } from "lucide-react";
 import {
   DeckListScreen,
   StudyScreen,
@@ -61,6 +61,7 @@ import { StudyCountBadges, StudyControls } from "./study";
 import { LoginScreen } from "./login-screen";
 import { ThemeSelector } from "./theme-selector";
 import { CreateDeck } from "./deck-create-dialog";
+import { SettingsDialog } from "./settings-dialog";
 
 export function AppShell() {
   return (
@@ -84,6 +85,7 @@ function ShellView({ view, update }: { view: ViewModel; update: (e: Event) => vo
   const [addNoteOpen, setAddNoteOpen] = useState(false);
   const [prefill, setPrefill] = useState<NotePrefill | null>(null);
   const [pendingDuplicate, setPendingDuplicate] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const route = view.route.kind;
   const canManageNotes = view.permissions.can_manage_notes;
@@ -180,6 +182,7 @@ function ShellView({ view, update }: { view: ViewModel; update: (e: Event) => vo
         onShowNoteTypes={() => update(eventShowNoteTypes())}
         onShowClasses={() => update(eventShowClasses())}
         onShowDashboard={() => update(eventShowDashboard())}
+        onOpenSettings={() => setSettingsOpen(true)}
         onLogout={() => update(eventLogout())}
       />
       <SidebarInset className="min-w-0 flex-1">
@@ -288,6 +291,14 @@ function ShellView({ view, update }: { view: ViewModel; update: (e: Event) => vo
         onOpenChange={setAddNoteOpen}
         prefill={prefill}
       />
+
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        preferences={view.preferences}
+        error={view.preferences_error}
+        update={update}
+      />
     </div>
   );
 }
@@ -305,6 +316,7 @@ function AppSidebar({
   onShowNoteTypes,
   onShowClasses,
   onShowDashboard,
+  onOpenSettings,
   onLogout,
 }: {
   displayName: string;
@@ -319,6 +331,7 @@ function AppSidebar({
   onShowNoteTypes: () => void;
   onShowClasses: () => void;
   onShowDashboard: () => void;
+  onOpenSettings: () => void;
   onLogout: () => void;
 }) {
   return (
@@ -429,6 +442,13 @@ function AppSidebar({
                       </div>
                     </div>
                   </DropdownMenuLabel>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onClick={onOpenSettings}>
+                    <SettingsIcon />
+                    Preferences
+                  </DropdownMenuItem>
                 </DropdownMenuGroup>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={onLogout} variant="destructive">

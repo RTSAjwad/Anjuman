@@ -123,3 +123,34 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
 
   await assertClean(info, errs)
 })
+
+test("preferences dialog populates from the server and saves", async ({ page }, info) => {
+  const errs = track(page)
+  await loginAs(page, "Teacher")
+
+  // Open the account menu (sidebar footer) → Preferences.
+  await page.getByRole("button", { name: /toggle sidebar/i }).click()
+  await page.getByRole("button", { name: /Alice Johnson/ }).click()
+  await page.getByRole("menuitem", { name: "Preferences" }).click()
+
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByRole("heading", { name: "Preferences" })).toBeVisible()
+
+  const learn = dialog.getByLabel("Learn ahead limit (minutes)")
+  await expect(dialog.getByLabel("Timezone (IANA name)")).not.toHaveValue("")
+
+  // Toggle a value, save, and confirm the core's echo lands (then restore, so the
+  // seeded DB is left unchanged for repeat runs).
+  const initial = await learn.inputValue()
+  const target = initial === "20" ? "21" : "20"
+  await learn.fill(target)
+  await dialog.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(learn).toHaveValue(target)
+  await shot(page, "teacher-preferences")
+
+  await learn.fill(initial)
+  await dialog.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(learn).toHaveValue(initial)
+
+  await assertClean(info, errs)
+})
