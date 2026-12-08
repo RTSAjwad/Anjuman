@@ -10,20 +10,20 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use chrono::{Datelike, Utc};
 use sqlx::FromRow;
 
 use anjuman_contracts::analytics::{
-    ClassAnalytics, DailyPoint, DifficultCard, StudentDetail, StudentStats,
-    StudentStatsWithEmail,
+    Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts, ClassAnalytics, DailyPoint,
+    DeckCoverage, DifficultCard, RetentionPoint, StudentDetail, StudentStats, StudentStatsWithEmail,
 };
 
 use crate::{
     auth::AuthUser,
-    handlers::classes,
+    handlers::{classes, decks},
     note_types,
     state::AppState,
 };
@@ -34,7 +34,7 @@ use crate::{
 
 #[derive(FromRow)]
 struct DailyRow {
-    day_start: chrono::DateTime<Utc>,
+    day: String,
     review_count: i64,
     avg_rating: f64,
     avg_time: f64,
@@ -65,6 +65,51 @@ struct StudentRow {
 #[derive(FromRow)]
 struct ReviewDay {
     reviewed_at: chrono::DateTime<Utc>,
+}
+
+#[derive(FromRow)]
+struct ClassDayRow {
+    day: String,
+    reviews: i64,
+    good: i64,
+}
+
+#[derive(FromRow)]
+struct StateDistRow {
+    new_count: i64,
+    learning_count: i64,
+    review_count: i64,
+    relearning_count: i64,
+    suspended_count: i64,
+    buried_count: i64,
+    total_count: i64,
+}
+
+#[derive(FromRow)]
+struct DeckCoverageRow {
+    deck_id: i64,
+    deck_title: String,
+    card_count: i64,
+}
+
+#[derive(FromRow)]
+struct BreakdownRow {
+    id: i64,
+    label: String,
+    reviews: i64,
+    good: i64,
+}
+
+#[derive(FromRow)]
+struct CardDiffRow {
+    card_id: i64,
+    template_id: i64,
+    note_type_id: i64,
+    fields_json: sqlx::types::Json<serde_json::Map<String, serde_json::Value>>,
+    reviews: i64,
+    again_count: i64,
+    good: i64,
+    lapses: i64,
 }
 
 // ---------------------------------------------------------------------------
@@ -218,7 +263,7 @@ async fn compute_core_metrics(
     }
 
     let time_spent_today_seconds: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(response_time_ms), 0) / 1000 FROM reviews WHERE student_id = $1 AND reviewed_at >= $2"
+        "SELECT CAST(COALESCE(SUM(response_time_ms), 0) / 1000 AS BIGINT) FROM reviews WHERE student_id = $1 AND reviewed_at >= $2"
     )
     .bind(student_id)
     .bind(today)
@@ -255,22 +300,26 @@ async fn compute_daily_breakdown(
     student_id: i64,
     days: i64,
 ) -> Result<Vec<DailyPoint>, StatusCode> {
+    let (hour, tz_str) = crate::handlers::stats::day_start_prefs(db, student_id).await;
     let since = start_of_today() - chrono::Duration::days(days);
 
+    // Bucket by the student's local study day (US-10.6 / D4).
     let rows = sqlx::query_as::<_, DailyRow>(
         r#"
         SELECT
-            DATE_TRUNC('day', reviewed_at) as day_start,
-            COUNT(*) as review_count,
-            AVG(CAST(rating AS REAL)) as avg_rating,
-            COALESCE(AVG(CAST(response_time_ms AS REAL)), 0) as avg_time
+            to_char(DATE_TRUNC('day', (reviewed_at AT TIME ZONE $2) - make_interval(hours => $3)), 'YYYY-MM-DD') AS day,
+            COUNT(*) AS review_count,
+            AVG(CAST(rating AS REAL)) AS avg_rating,
+            COALESCE(AVG(CAST(response_time_ms AS REAL)), 0) AS avg_time
         FROM reviews
-        WHERE student_id = $1 AND reviewed_at >= $2
-        GROUP BY day_start
-        ORDER BY day_start ASC
+        WHERE student_id = $1 AND reviewed_at >= $4
+        GROUP BY day
+        ORDER BY day ASC
         "#,
     )
     .bind(student_id)
+    .bind(&tz_str)
+    .bind(hour as i32)
     .bind(since)
     .fetch_all(db)
     .await
@@ -279,7 +328,7 @@ async fn compute_daily_breakdown(
     Ok(rows
         .into_iter()
         .map(|r| DailyPoint {
-            date: r.day_start.format("%Y-%m-%d").to_string(),
+            date: r.day,
             reviews: r.review_count,
             avg_rating: round2(r.avg_rating),
             avg_time_ms: round2(r.avg_time),
@@ -401,7 +450,7 @@ pub async fn class_analytics(
         JOIN cards c ON c.id = r.card_id
         JOIN notes n ON n.id = c.note_id
         JOIN class_members cm ON cm.user_id = r.student_id AND cm.class_id = $1
-        GROUP BY r.card_id
+        GROUP BY r.card_id, c.template_id, n.note_type_id, n.fields_json
         HAVING COUNT(*) >= 5
         ORDER BY avg_rating ASC
         LIMIT 5
@@ -497,7 +546,117 @@ pub async fn class_analytics(
         average_retention,
         most_difficult_cards,
         students: student_rows,
+        retention_series: class_retention_series(&state.db, class_id).await?,
+        student_state_distribution: class_state_distribution(&state.db, class_id).await?,
+        deck_coverage: class_deck_coverage(&state.db, class_id).await?,
+        anomaly: if students_enrolled > 0 && average_retention < 0.5 {
+            Some("low_retention".to_string())
+        } else {
+            None
+        },
     }))
+}
+
+/// US-10.8 — class cohort retention over time. Class roll-ups use a single
+/// (school-default / UTC) day boundary, unlike the per-student local bucketing.
+async fn class_retention_series(
+    db: &sqlx::PgPool,
+    class_id: i64,
+) -> Result<Vec<RetentionPoint>, (StatusCode, &'static str)> {
+    let rows = sqlx::query_as::<_, ClassDayRow>(
+        r#"
+        SELECT
+            to_char(DATE_TRUNC('day', r.reviewed_at), 'YYYY-MM-DD') AS day,
+            COUNT(*) AS reviews,
+            SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END) AS good
+        FROM reviews r
+        JOIN class_members cm ON cm.user_id = r.student_id AND cm.class_id = $1
+        GROUP BY day ORDER BY day
+        "#,
+    )
+    .bind(class_id)
+    .fetch_all(db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| RetentionPoint {
+            date: r.day,
+            reviews: r.reviews,
+            retention: if r.reviews > 0 {
+                round2(r.good as f64 / r.reviews as f64)
+            } else {
+                0.0
+            },
+        })
+        .collect())
+}
+
+/// US-10.8 — aggregate current card-state distribution across the class.
+async fn class_state_distribution(
+    db: &sqlx::PgPool,
+    class_id: i64,
+) -> Result<CardStateCounts, (StatusCode, &'static str)> {
+    let r = sqlx::query_as::<_, StateDistRow>(
+        r#"
+        SELECT
+            COUNT(*) FILTER (WHERE scs.state = 'new') AS new_count,
+            COUNT(*) FILTER (WHERE scs.state = 'learning') AS learning_count,
+            COUNT(*) FILTER (WHERE scs.state = 'review') AS review_count,
+            COUNT(*) FILTER (WHERE scs.state = 'relearning') AS relearning_count,
+            COUNT(*) FILTER (WHERE scs.suspended) AS suspended_count,
+            COUNT(*) FILTER (WHERE scs.buried_at IS NOT NULL) AS buried_count,
+            COUNT(*) AS total_count
+        FROM student_card_states scs
+        JOIN class_members cm ON cm.user_id = scs.student_id AND cm.class_id = $1
+        "#,
+    )
+    .bind(class_id)
+    .fetch_one(db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    Ok(CardStateCounts {
+        new: r.new_count,
+        learning: r.learning_count,
+        review: r.review_count,
+        relearning: r.relearning_count,
+        suspended: r.suspended_count,
+        buried: r.buried_count,
+        total: r.total_count,
+    })
+}
+
+/// US-10.8 — decks assigned to the class (via `deck_classes`).
+async fn class_deck_coverage(
+    db: &sqlx::PgPool,
+    class_id: i64,
+) -> Result<Vec<DeckCoverage>, (StatusCode, &'static str)> {
+    let rows = sqlx::query_as::<_, DeckCoverageRow>(
+        r#"
+        SELECT d.id AS deck_id, d.title AS deck_title, COUNT(c.id) AS card_count
+        FROM deck_classes dc
+        JOIN decks d ON d.id = dc.deck_id
+        LEFT JOIN cards c ON c.deck_id = d.id
+        WHERE dc.class_id = $1
+        GROUP BY d.id, d.title
+        ORDER BY d.title
+        "#,
+    )
+    .bind(class_id)
+    .fetch_all(db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| DeckCoverage {
+            deck_id: r.deck_id,
+            deck_title: r.deck_title,
+            card_count: r.card_count,
+        })
+        .collect())
 }
 
 pub async fn student_detail(
@@ -534,6 +693,39 @@ pub async fn student_detail(
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
 
+    // US-10.7 — per-deck and per-note-type strengths/weaknesses.
+    let per_deck = student_breakdown(&state.db, student_id, BreakdownDim::Deck).await?;
+    let per_note_type = student_breakdown(&state.db, student_id, BreakdownDim::NoteType).await?;
+
+    // US-10.7 — formalized attention signals.
+    let mut attention: Vec<String> = Vec::new();
+    let last_active: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar("SELECT MAX(reviewed_at) FROM reviews WHERE student_id = $1")
+            .bind(student_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    let inactive = match last_active {
+        Some(t) => (Utc::now() - t) > chrono::Duration::days(7),
+        None => true,
+    };
+    if inactive {
+        attention.push("inactive_7d".to_string());
+    }
+    if m.total_reviews >= 10 && m.retention_rate < 0.5 {
+        attention.push("low_retention".to_string());
+    }
+    let high_lapse: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM student_card_states WHERE student_id = $1 AND lapses >= 3",
+    )
+    .bind(student_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    if high_lapse > 0 {
+        attention.push("high_lapse".to_string());
+    }
+
     Ok(Json(StudentDetail {
         student_id,
         email,
@@ -549,5 +741,150 @@ pub async fn student_detail(
         time_spent_today_seconds: m.time_spent_today_seconds,
         sessions_this_week: m.sessions_this_week,
         daily,
+        per_deck,
+        per_note_type,
+        attention,
+    }))
+}
+
+enum BreakdownDim {
+    Deck,
+    NoteType,
+}
+
+/// US-10.7 — a per-deck or per-note-type review/retention breakdown for a student.
+async fn student_breakdown(
+    db: &sqlx::PgPool,
+    student_id: i64,
+    dim: BreakdownDim,
+) -> Result<Vec<Breakdown>, (StatusCode, &'static str)> {
+    let sql = match dim {
+        BreakdownDim::Deck => {
+            "SELECT c.deck_id AS id, d.title AS label, COUNT(*) AS reviews, \
+                SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END) AS good \
+             FROM reviews r \
+             JOIN cards c ON c.id = r.card_id \
+             JOIN decks d ON d.id = c.deck_id \
+             WHERE r.student_id = $1 \
+             GROUP BY c.deck_id, d.title ORDER BY reviews DESC LIMIT 50"
+        }
+        BreakdownDim::NoteType => {
+            "SELECT n.note_type_id AS id, nt.name AS label, COUNT(*) AS reviews, \
+                SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END) AS good \
+             FROM reviews r \
+             JOIN cards c ON c.id = r.card_id \
+             JOIN notes n ON n.id = c.note_id \
+             JOIN note_types nt ON nt.id = n.note_type_id \
+             WHERE r.student_id = $1 \
+             GROUP BY n.note_type_id, nt.name ORDER BY reviews DESC LIMIT 50"
+        }
+    };
+
+    let rows = sqlx::query_as::<_, BreakdownRow>(sql)
+        .bind(student_id)
+        .fetch_all(db)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| Breakdown {
+            id: r.id,
+            label: r.label,
+            reviews: r.reviews,
+            retention: if r.reviews > 0 {
+                round2(r.good as f64 / r.reviews as f64)
+            } else {
+                0.0
+            },
+        })
+        .collect())
+}
+
+/// Query params for `GET /analytics/cards`.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct CardDifficultyQuery {
+    pub deck_id: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+/// US-10.9 — `GET /analytics/cards?deck_id=…` — per-card difficulty ranking + a
+/// cohort retention figure across the deck's students (owner/teacher view).
+pub async fn card_difficulty(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<CardDifficultyQuery>,
+) -> Result<Json<CardDifficultyReport>, (StatusCode, &'static str)> {
+    let deck_id = params
+        .deck_id
+        .ok_or((StatusCode::BAD_REQUEST, "deck_id is required"))?;
+    // Teacher/admin only, and only for decks they own (no admin trump).
+    crate::permissions::require_teacher_or_admin(&claims, "Only teachers and admins can view card analytics")?;
+    decks::check_deck_owner(&state.db, deck_id, claims.school_id, &claims).await?;
+
+    let limit = params.limit.unwrap_or(50).clamp(1, 200);
+
+    let rows = sqlx::query_as::<_, CardDiffRow>(
+        r#"
+        SELECT c.id AS card_id, c.template_id, n.note_type_id, n.fields_json,
+               COUNT(r.id) AS reviews,
+               COUNT(*) FILTER (WHERE r.rating = 1) AS again_count,
+               SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END) AS good,
+               COALESCE((SELECT SUM(scs.lapses) FROM student_card_states scs WHERE scs.card_id = c.id), 0)::bigint AS lapses
+        FROM cards c
+        JOIN notes n ON n.id = c.note_id
+        LEFT JOIN reviews r ON r.card_id = c.id
+        WHERE c.deck_id = $1
+        GROUP BY c.id, c.template_id, n.note_type_id, n.fields_json
+        HAVING COUNT(r.id) >= 1
+        ORDER BY (SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END)::float8 / NULLIF(COUNT(r.id), 0)) ASC NULLS FIRST
+        LIMIT $2
+        "#,
+    )
+    .bind(deck_id)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    // Cache note types to render each card's front without an N+1 explosion.
+    let mut nt_cache: std::collections::HashMap<i64, crate::note_types::NoteType> =
+        std::collections::HashMap::new();
+
+    let mut cards: Vec<CardDifficultyRow> = Vec::new();
+    for c in rows {
+        let nt = if let Some(nt) = nt_cache.get(&c.note_type_id) {
+            nt.clone()
+        } else {
+            let nt = crate::note_types::get_note_type(&state.db, c.note_type_id)
+                .await
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+            nt_cache.insert(c.note_type_id, nt.clone());
+            nt
+        };
+        let fields: note_types::NoteFields = c.fields_json.0;
+        let front = crate::note_types::render_card(&nt.templates, c.template_id, &fields)
+            .map(|r| r.front)
+            .unwrap_or_else(|| "(unknown)".to_string());
+        let retention = if c.reviews > 0 {
+            round2(c.good as f64 / c.reviews as f64)
+        } else {
+            0.0
+        };
+        let stuck = (c.reviews >= 5 && retention < 0.6) || c.lapses >= 3;
+        cards.push(CardDifficultyRow {
+            card_id: c.card_id,
+            front,
+            again_count: c.again_count,
+            lapses: c.lapses,
+            reviews: c.reviews,
+            retention,
+            stuck,
+        });
+    }
+
+    Ok(Json(CardDifficultyReport {
+        deck_id,
+        cards,
     }))
 }

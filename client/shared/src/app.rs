@@ -17,9 +17,11 @@ use serde::{Deserialize, Serialize};
 
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, Permissions, UserResponse};
 use anjuman_contracts::analytics::{
-    AnswerButtonCounts, AttentionStudent, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint,
-    DashboardResponse, DifficultCard, IntervalStats, StatBucket, StateReviewCounts, StatsSummary,
-    StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
+    ActivityStats, AnswerButtonCounts, AttentionStudent, Breakdown, CardDifficultyReport,
+    CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint, DashboardResponse,
+    DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount, IntervalStats, RetentionPoint,
+    RetentionStats, StatBucket, StateReviewCounts, StatsSummary, StudentDetail, StudentStats,
+    StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
@@ -57,6 +59,21 @@ const API_URL: &str = "http://127.0.0.1:3000";
 
 /// The key under which the JWT is persisted (by the shell's KV capability).
 const TOKEN_KEY: &str = "auth_token";
+
+/// Percent-encode a query-string value (conservative: encodes everything except
+/// unreserved characters). Used for the stats tag filter.
+fn urlencoding(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
 
 /// Which sub-view of the selected deck is showing. This is the core-owned
 /// source of truth for the deck "route" (the shell renders it, it doesn't hold
@@ -116,6 +133,15 @@ impl StatsPeriod {
             Self::All => "all",
         }
     }
+}
+
+/// A subject filter for the single-user stats (US-10.4): restrict to one deck,
+/// one note type, and/or a tag. All-`None` means "everything".
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct StatsFilter {
+    pub deck_id: Option<i64>,
+    pub note_type_id: Option<i64>,
+    pub tag: Option<String>,
 }
 
 /// The entire application state.
@@ -228,6 +254,16 @@ pub struct Model {
     pub interval_stats: Option<IntervalStats>,
     /// A human-readable error from the last intervals request, if any.
     pub interval_stats_error: Option<String>,
+    /// The caller's retention stats (from `GET /stats/retention`).
+    pub retention_stats: Option<RetentionStats>,
+    /// The caller's activity stats (from `GET /stats/activity`).
+    pub activity: Option<ActivityStats>,
+    /// The last CSV export payload (from `GET /stats/export`).
+    pub export: Option<ExportResponse>,
+    /// A deck's per-card difficulty report (from `GET /analytics/cards`).
+    pub card_difficulty: Option<CardDifficultyReport>,
+    /// A human-readable error from the last retention/activity/export/card request.
+    pub stats_extra_error: Option<String>,
     /// The notes browser result set (from `GET /notes`).
     pub notes: Vec<NoteResponse>,
     /// Notes page info (page/per-page/total).
@@ -647,9 +683,22 @@ pub enum Event {
     /// Fetch the caller's single-user stats summary (`GET /stats`).
     StatsRequested {
         period: StatsPeriod,
+        filter: StatsFilter,
     },
     /// Fetch the caller's interval/stability/difficulty stats (`GET /stats/intervals`).
     IntervalsRequested,
+    /// Fetch the caller's retention stats (`GET /stats/retention`).
+    RetentionRequested,
+    /// Fetch the caller's activity stats (`GET /stats/activity`).
+    ActivityRequested,
+    /// Fetch a CSV export of the caller's daily review series (`GET /stats/export`).
+    ExportRequested {
+        period: StatsPeriod,
+    },
+    /// Fetch a deck's per-card difficulty report (`GET /analytics/cards`).
+    CardDifficultyRequested {
+        deck_id: i64,
+    },
 
     // --- Core-local completion events (never cross the FFI boundary) ---
 
@@ -875,6 +924,24 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    RetentionResult(#[facet(opaque)] crux_http::Result<crux_http::Response<RetentionStats>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ActivityResult(#[facet(opaque)] crux_http::Result<crux_http::Response<ActivityStats>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    ExportResult(#[facet(opaque)] crux_http::Result<crux_http::Response<ExportResponse>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    CardDifficultyResult(
+        #[facet(opaque)] crux_http::Result<crux_http::Response<CardDifficultyReport>>,
+    ),
+
+    #[serde(skip)]
+    #[facet(skip)]
     NotesResult(#[facet(opaque)] crux_http::Result<crux_http::Response<NoteBrowserPage>>),
 
     #[serde(skip)]
@@ -1087,6 +1154,16 @@ pub struct ViewModel {
     pub interval_stats: Option<IntervalStatsView>,
     /// A human-readable error from the last intervals request, if any.
     pub interval_stats_error: Option<String>,
+    /// The caller's retention stats, if loaded.
+    pub retention_stats: Option<RetentionStatsView>,
+    /// The caller's activity stats, if loaded.
+    pub activity: Option<ActivityStatsView>,
+    /// The last CSV export payload, if loaded.
+    pub export: Option<ExportView>,
+    /// A deck's per-card difficulty report, if loaded.
+    pub card_difficulty: Option<CardDifficultyReportView>,
+    /// A human-readable error from the last retention/activity/export/card request.
+    pub stats_extra_error: Option<String>,
     /// The notes browser results to render (US-4.13).
     pub notes: Vec<NoteView>,
     /// Notes page info.
@@ -1898,6 +1975,10 @@ pub struct ClassAnalyticsView {
     pub average_retention: f64,
     pub most_difficult_cards: Vec<DifficultCardView>,
     pub students: Vec<StudentStatsWithEmailView>,
+    pub retention_series: Vec<RetentionPointView>,
+    pub student_state_distribution: CardStateCountsView,
+    pub deck_coverage: Vec<DeckCoverageView>,
+    pub anomaly: Option<String>,
 }
 
 impl From<&ClassAnalytics> for ClassAnalyticsView {
@@ -1908,6 +1989,10 @@ impl From<&ClassAnalytics> for ClassAnalyticsView {
             average_retention: c.average_retention,
             most_difficult_cards: c.most_difficult_cards.iter().map(DifficultCardView::from).collect(),
             students: c.students.iter().map(StudentStatsWithEmailView::from).collect(),
+            retention_series: c.retention_series.iter().map(RetentionPointView::from).collect(),
+            student_state_distribution: CardStateCountsView::from(&c.student_state_distribution),
+            deck_coverage: c.deck_coverage.iter().map(DeckCoverageView::from).collect(),
+            anomaly: c.anomaly.clone(),
         }
     }
 }
@@ -1929,6 +2014,9 @@ pub struct StudentDetailView {
     pub time_spent_today_seconds: i64,
     pub sessions_this_week: i64,
     pub daily: Vec<DailyPointView>,
+    pub per_deck: Vec<BreakdownView>,
+    pub per_note_type: Vec<BreakdownView>,
+    pub attention: Vec<String>,
 }
 
 impl From<&StudentDetail> for StudentDetailView {
@@ -1948,6 +2036,9 @@ impl From<&StudentDetail> for StudentDetailView {
             time_spent_today_seconds: s.time_spent_today_seconds,
             sessions_this_week: s.sessions_this_week,
             daily: s.daily.iter().map(DailyPointView::from).collect(),
+            per_deck: s.per_deck.iter().map(BreakdownView::from).collect(),
+            per_note_type: s.per_note_type.iter().map(BreakdownView::from).collect(),
+            attention: s.attention.clone(),
         }
     }
 }
@@ -2107,6 +2198,190 @@ impl From<&IntervalStats> for IntervalStatsView {
                 .collect(),
             interval_trend: s.interval_trend.iter().map(TrendPointView::from).collect(),
             stability_trend: s.stability_trend.iter().map(TrendPointView::from).collect(),
+        }
+    }
+}
+
+/// A per-deck/per-note-type breakdown (Facet mirror of `Breakdown`, US-10.7).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct BreakdownView {
+    pub id: i64,
+    pub label: String,
+    pub reviews: i64,
+    pub retention: f64,
+}
+
+impl From<&Breakdown> for BreakdownView {
+    fn from(b: &Breakdown) -> Self {
+        BreakdownView {
+            id: b.id,
+            label: b.label.clone(),
+            reviews: b.reviews,
+            retention: b.retention,
+        }
+    }
+}
+
+/// A deck's coverage within a class (Facet mirror of `DeckCoverage`, US-10.8).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct DeckCoverageView {
+    pub deck_id: i64,
+    pub deck_title: String,
+    pub card_count: i64,
+}
+
+impl From<&DeckCoverage> for DeckCoverageView {
+    fn from(d: &DeckCoverage) -> Self {
+        DeckCoverageView {
+            deck_id: d.deck_id,
+            deck_title: d.deck_title.clone(),
+            card_count: d.card_count,
+        }
+    }
+}
+
+/// A retention series point (Facet mirror of `RetentionPoint`, US-10.3).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct RetentionPointView {
+    pub date: String,
+    pub reviews: i64,
+    pub retention: f64,
+}
+
+impl From<&RetentionPoint> for RetentionPointView {
+    fn from(p: &RetentionPoint) -> Self {
+        RetentionPointView {
+            date: p.date.clone(),
+            reviews: p.reviews,
+            retention: p.retention,
+        }
+    }
+}
+
+/// Retention stats (Facet mirror of `RetentionStats`, US-10.3).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct RetentionStatsView {
+    pub overall_retention: f64,
+    pub total_reviews: i64,
+    pub series: Vec<RetentionPointView>,
+}
+
+impl From<&RetentionStats> for RetentionStatsView {
+    fn from(r: &RetentionStats) -> Self {
+        RetentionStatsView {
+            overall_retention: r.overall_retention,
+            total_reviews: r.total_reviews,
+            series: r.series.iter().map(RetentionPointView::from).collect(),
+        }
+    }
+}
+
+/// Reviews in a local hour (Facet mirror of `HourCount`, US-10.5).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct HourCountView {
+    pub hour: i64,
+    pub count: i64,
+}
+
+impl From<&HourCount> for HourCountView {
+    fn from(h: &HourCount) -> Self {
+        HourCountView {
+            hour: h.hour,
+            count: h.count,
+        }
+    }
+}
+
+/// Reviews on a local day (Facet mirror of `DayCount`, US-10.5).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct DayCountView {
+    pub date: String,
+    pub reviews: i64,
+}
+
+impl From<&DayCount> for DayCountView {
+    fn from(d: &DayCount) -> Self {
+        DayCountView {
+            date: d.date.clone(),
+            reviews: d.reviews,
+        }
+    }
+}
+
+/// Activity stats (Facet mirror of `ActivityStats`, US-10.5).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ActivityStatsView {
+    pub hourly: Vec<HourCountView>,
+    pub daily: Vec<DayCountView>,
+    pub current_streak: i64,
+    pub longest_streak: i64,
+}
+
+impl From<&ActivityStats> for ActivityStatsView {
+    fn from(a: &ActivityStats) -> Self {
+        ActivityStatsView {
+            hourly: a.hourly.iter().map(HourCountView::from).collect(),
+            daily: a.daily.iter().map(DayCountView::from).collect(),
+            current_streak: a.current_streak,
+            longest_streak: a.longest_streak,
+        }
+    }
+}
+
+/// A difficult card (Facet mirror of `CardDifficultyRow`, US-10.9).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct CardDifficultyRowView {
+    pub card_id: i64,
+    pub front: String,
+    pub again_count: i64,
+    pub lapses: i64,
+    pub reviews: i64,
+    pub retention: f64,
+    pub stuck: bool,
+}
+
+impl From<&CardDifficultyRow> for CardDifficultyRowView {
+    fn from(r: &CardDifficultyRow) -> Self {
+        CardDifficultyRowView {
+            card_id: r.card_id,
+            front: r.front.clone(),
+            again_count: r.again_count,
+            lapses: r.lapses,
+            reviews: r.reviews,
+            retention: r.retention,
+            stuck: r.stuck,
+        }
+    }
+}
+
+/// A card-difficulty report (Facet mirror of `CardDifficultyReport`, US-10.9).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct CardDifficultyReportView {
+    pub deck_id: i64,
+    pub cards: Vec<CardDifficultyRowView>,
+}
+
+impl From<&CardDifficultyReport> for CardDifficultyReportView {
+    fn from(r: &CardDifficultyReport) -> Self {
+        CardDifficultyReportView {
+            deck_id: r.deck_id,
+            cards: r.cards.iter().map(CardDifficultyRowView::from).collect(),
+        }
+    }
+}
+
+/// A CSV export payload (Facet mirror of `ExportResponse`, US-10.10).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ExportView {
+    pub filename: String,
+    pub csv: String,
+}
+
+impl From<&ExportResponse> for ExportView {
+    fn from(e: &ExportResponse) -> Self {
+        ExportView {
+            filename: e.filename.clone(),
+            csv: e.csv.clone(),
         }
     }
 }
@@ -2713,6 +2988,11 @@ impl crux_core::App for Anjuman {
                 model.stats_error = None;
                 model.interval_stats = None;
                 model.interval_stats_error = None;
+                model.retention_stats = None;
+                model.activity = None;
+                model.export = None;
+                model.card_difficulty = None;
+                model.stats_extra_error = None;
                 model.route = CurrentRoute::DeckList;
                 let clear = crux_kv::KeyValue::delete(TOKEN_KEY).then_send(Event::TokenDeleted);
                 render::render().and(clear)
@@ -3662,13 +3942,25 @@ impl crux_core::App for Anjuman {
                 render::render()
             }
 
-            Event::StatsRequested { period } => {
+            Event::StatsRequested { period, filter } => {
                 let token = match &model.auth {
                     Auth::Authenticated { token, .. } => token.clone(),
                     Auth::Unauthenticated => return render::render(),
                 };
                 model.stats_error = None;
-                Http::get(format!("{API_URL}/stats?period={}", period.as_str()))
+                let mut url = format!("{API_URL}/stats?period={}", period.as_str());
+                if let Some(deck_id) = filter.deck_id {
+                    url.push_str(&format!("&deck_id={deck_id}"));
+                }
+                if let Some(nt) = filter.note_type_id {
+                    url.push_str(&format!("&note_type_id={nt}"));
+                }
+                if let Some(tag) = &filter.tag {
+                    if !tag.is_empty() {
+                        url.push_str(&format!("&tag={}", urlencoding(tag)));
+                    }
+                }
+                Http::get(url)
                     .header("authorization", format!("Bearer {token}"))
                     .expect_json()
                     .build()
@@ -3708,6 +4000,107 @@ impl crux_core::App for Anjuman {
 
             Event::IntervalsResult(Err(e)) => {
                 model.interval_stats_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::RetentionRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_extra_error = None;
+                Http::get(format!("{API_URL}/stats/retention"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::RetentionResult)
+            }
+
+            Event::RetentionResult(Ok(mut response)) => {
+                model.retention_stats =
+                    Some(response.take_body().expect("retention has a body"));
+                model.stats_extra_error = None;
+                render::render()
+            }
+
+            Event::RetentionResult(Err(e)) => {
+                model.stats_extra_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ActivityRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_extra_error = None;
+                Http::get(format!("{API_URL}/stats/activity"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ActivityResult)
+            }
+
+            Event::ActivityResult(Ok(mut response)) => {
+                model.activity = Some(response.take_body().expect("activity has a body"));
+                model.stats_extra_error = None;
+                render::render()
+            }
+
+            Event::ActivityResult(Err(e)) => {
+                model.stats_extra_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ExportRequested { period } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_extra_error = None;
+                Http::get(format!(
+                    "{API_URL}/stats/export?period={}",
+                    period.as_str()
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .expect_json()
+                .build()
+                .then_send(Event::ExportResult)
+            }
+
+            Event::ExportResult(Ok(mut response)) => {
+                model.export = Some(response.take_body().expect("export has a body"));
+                model.stats_extra_error = None;
+                render::render()
+            }
+
+            Event::ExportResult(Err(e)) => {
+                model.stats_extra_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::CardDifficultyRequested { deck_id } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_extra_error = None;
+                Http::get(format!("{API_URL}/analytics/cards?deck_id={deck_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::CardDifficultyResult)
+            }
+
+            Event::CardDifficultyResult(Ok(mut response)) => {
+                model.card_difficulty =
+                    Some(response.take_body().expect("card difficulty has a body"));
+                model.stats_extra_error = None;
+                render::render()
+            }
+
+            Event::CardDifficultyResult(Err(e)) => {
+                model.stats_extra_error = Some(e.to_string());
                 render::render()
             }
 
@@ -5055,6 +5448,11 @@ impl crux_core::App for Anjuman {
                 stats_error: model.stats_error.clone(),
                 interval_stats: model.interval_stats.as_ref().map(IntervalStatsView::from),
                 interval_stats_error: model.interval_stats_error.clone(),
+                retention_stats: model.retention_stats.as_ref().map(RetentionStatsView::from),
+                activity: model.activity.as_ref().map(ActivityStatsView::from),
+                export: model.export.as_ref().map(ExportView::from),
+                card_difficulty: model.card_difficulty.as_ref().map(CardDifficultyReportView::from),
+                stats_extra_error: model.stats_extra_error.clone(),
                 notes: model.notes.iter().map(NoteView::from).collect(),
                 notes_page: model.notes_page,
                 notes_per_page: model.notes_per_page,
@@ -5114,6 +5512,11 @@ impl crux_core::App for Anjuman {
                 stats_error: None,
                 interval_stats: None,
                 interval_stats_error: None,
+                retention_stats: None,
+                activity: None,
+                export: None,
+                card_difficulty: None,
+                stats_extra_error: None,
                 notes: Vec::new(),
                 notes_page: 1,
                 notes_per_page: 50,
@@ -5636,6 +6039,26 @@ mod tests {
                 cards_mastered: 5,
                 last_active: None,
             }],
+            retention_series: vec![RetentionPoint {
+                date: "2026-12-07".to_string(),
+                reviews: 10,
+                retention: 0.8,
+            }],
+            student_state_distribution: CardStateCounts {
+                new: 4,
+                learning: 4,
+                review: 12,
+                relearning: 0,
+                suspended: 1,
+                buried: 0,
+                total: 20,
+            },
+            deck_coverage: vec![DeckCoverage {
+                deck_id: 1,
+                deck_title: "Bio deck".to_string(),
+                card_count: 20,
+            }],
+            anomaly: None,
         }
     }
 
@@ -5660,6 +6083,19 @@ mod tests {
                 avg_rating: 3.5,
                 avg_time_ms: 3000.0,
             }],
+            per_deck: vec![Breakdown {
+                id: 1,
+                label: "Bio deck".to_string(),
+                reviews: 20,
+                retention: 0.8,
+            }],
+            per_note_type: vec![Breakdown {
+                id: 1,
+                label: "Basic".to_string(),
+                reviews: 20,
+                retention: 0.8,
+            }],
+            attention: vec!["inactive_7d".to_string()],
         }
     }
 
@@ -9322,6 +9758,7 @@ mod tests {
         let effects = update(
             Event::StatsRequested {
                 period: StatsPeriod::Today,
+                filter: StatsFilter::default(),
             },
             &mut model,
         );
@@ -9341,6 +9778,7 @@ mod tests {
         let effects = update(
             Event::StatsRequested {
                 period: StatsPeriod::All,
+                filter: StatsFilter::default(),
             },
             &mut model,
         );
@@ -9440,6 +9878,204 @@ mod tests {
         let _ = update(Event::IntervalsResult(Err(err)), &mut model);
         let vm = Anjuman.view(&model);
         assert!(vm.interval_stats_error.is_some());
+    }
+
+    // --------------------------------------------------------------------
+    // US-10.4 — subject filters on /stats
+    // --------------------------------------------------------------------
+
+    /// `StatsRequested` folds the filter into the query string.
+    #[test]
+    fn stats_requested_with_filter_emits_query() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::StatsRequested {
+                period: StatsPeriod::Today,
+                filter: StatsFilter {
+                    deck_id: Some(3),
+                    note_type_id: Some(2),
+                    tag: Some("bio cells".to_string()),
+                },
+            },
+            &mut model,
+        );
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                let url = req.operation.url.as_str();
+                assert!(url.contains("period=today"), "{url}");
+                assert!(url.contains("deck_id=3"), "{url}");
+                assert!(url.contains("note_type_id=2"), "{url}");
+                assert!(url.contains("tag=bio%20cells"), "{url}");
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    // --------------------------------------------------------------------
+    // US-10.3 — retention
+    // --------------------------------------------------------------------
+
+    fn retention_stats() -> RetentionStats {
+        RetentionStats {
+            overall_retention: 0.82,
+            total_reviews: 50,
+            series: vec![RetentionPoint {
+                date: "2026-12-07".to_string(),
+                reviews: 10,
+                retention: 0.8,
+            }],
+        }
+    }
+
+    #[test]
+    fn retention_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::RetentionRequested, &mut model);
+        match effects.as_slice() {
+            [Effect::Http(req)] => assert_eq!(
+                req.operation.url.as_str(),
+                "http://127.0.0.1:3000/stats/retention"
+            ),
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn retention_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(retention_stats()).build();
+        let _ = update(Event::RetentionResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let r = vm.retention_stats.expect("retention_stats");
+        assert_eq!(r.overall_retention, 0.82);
+        assert_eq!(r.series[0].retention, 0.8);
+    }
+
+    // --------------------------------------------------------------------
+    // US-10.5 — activity
+    // --------------------------------------------------------------------
+
+    fn activity_stats() -> ActivityStats {
+        ActivityStats {
+            hourly: vec![HourCount {
+                hour: 9,
+                count: 12,
+            }],
+            daily: vec![DayCount {
+                date: "2026-12-07".to_string(),
+                reviews: 12,
+            }],
+            current_streak: 3,
+            longest_streak: 10,
+        }
+    }
+
+    #[test]
+    fn activity_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::ActivityRequested, &mut model);
+        match effects.as_slice() {
+            [Effect::Http(req)] => assert_eq!(
+                req.operation.url.as_str(),
+                "http://127.0.0.1:3000/stats/activity"
+            ),
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn activity_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(activity_stats()).build();
+        let _ = update(Event::ActivityResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let a = vm.activity.expect("activity");
+        assert_eq!(a.hourly[0].hour, 9);
+        assert_eq!(a.daily[0].reviews, 12);
+        assert_eq!(a.current_streak, 3);
+        assert_eq!(a.longest_streak, 10);
+    }
+
+    // --------------------------------------------------------------------
+    // US-10.9 — per-card difficulty
+    // --------------------------------------------------------------------
+
+    fn card_difficulty() -> CardDifficultyReport {
+        CardDifficultyReport {
+            deck_id: 3,
+            cards: vec![CardDifficultyRow {
+                card_id: 7,
+                front: "Q".to_string(),
+                again_count: 4,
+                lapses: 3,
+                reviews: 10,
+                retention: 0.4,
+                stuck: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn card_difficulty_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::CardDifficultyRequested { deck_id: 3 }, &mut model);
+        match effects.as_slice() {
+            [Effect::Http(req)] => assert_eq!(
+                req.operation.url.as_str(),
+                "http://127.0.0.1:3000/analytics/cards?deck_id=3"
+            ),
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn card_difficulty_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(card_difficulty()).build();
+        let _ = update(Event::CardDifficultyResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let r = vm.card_difficulty.expect("card_difficulty");
+        assert_eq!(r.deck_id, 3);
+        assert!(r.cards[0].stuck);
+    }
+
+    // --------------------------------------------------------------------
+    // US-10.10 — export
+    // --------------------------------------------------------------------
+
+    #[test]
+    fn export_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::ExportRequested {
+                period: StatsPeriod::Month,
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => assert_eq!(
+                req.operation.url.as_str(),
+                "http://127.0.0.1:3000/stats/export?period=month"
+            ),
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn export_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok()
+            .body(ExportResponse {
+                filename: "a.csv".to_string(),
+                csv: "date,reviews\n2026-12-07,10\n".to_string(),
+            })
+            .build();
+        let _ = update(Event::ExportResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let e = vm.export.expect("export");
+        assert_eq!(e.filename, "a.csv");
+        assert!(e.csv.contains("2026-12-07,10"));
     }
 
     // --------------------------------------------------------------------

@@ -62,6 +62,33 @@ pub struct ClassAnalytics {
     pub average_retention: f64,
     pub most_difficult_cards: Vec<DifficultCard>,
     pub students: Vec<StudentStatsWithEmail>,
+    /// US-10.8 — class retention over time (cohort).
+    pub retention_series: Vec<RetentionPoint>,
+    /// US-10.8 — aggregate distribution of students' current card states.
+    pub student_state_distribution: CardStateCounts,
+    /// US-10.8 — decks assigned to (or studied within) this class.
+    pub deck_coverage: Vec<DeckCoverage>,
+    /// US-10.8 — an anomaly flag when class retention is meaningfully low.
+    pub anomaly: Option<String>,
+}
+
+/// A deck's coverage within a class (US-10.8).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct DeckCoverage {
+    pub deck_id: i64,
+    pub deck_title: String,
+    pub card_count: i64,
+}
+
+/// A per-student retention/progress breakdown over one dimension (US-10.7).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Breakdown {
+    pub id: i64,
+    pub label: String,
+    pub reviews: i64,
+    pub retention: f64,
 }
 
 /// Detailed per-student analytics (with daily history).
@@ -82,6 +109,12 @@ pub struct StudentDetail {
     pub time_spent_today_seconds: i64,
     pub sessions_this_week: i64,
     pub daily: Vec<DailyPoint>,
+    /// US-10.7 — per-deck strengths/weaknesses.
+    pub per_deck: Vec<Breakdown>,
+    /// US-10.7 — per-note-type strengths/weaknesses.
+    pub per_note_type: Vec<Breakdown>,
+    /// US-10.7 — formalized attention signals (e.g. `"inactive_7d"`, `"low_retention"`, `"high_lapse"`).
+    pub attention: Vec<String>,
 }
 
 /// The teacher dashboard view.
@@ -246,4 +279,104 @@ pub struct IntervalStats {
     pub interval_trend: Vec<TrendPoint>,
     /// Average pre-review stability per review day.
     pub stability_trend: Vec<TrendPoint>,
+}
+
+// ---------------------------------------------------------------------------
+// Retention (US-10.3)
+// ---------------------------------------------------------------------------
+
+/// One point on a retention time series (a local day).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RetentionPoint {
+    pub date: String,
+    pub reviews: i64,
+    /// Good+ answered / total answered that day (0.0 when no reviews).
+    pub retention: f64,
+}
+
+/// The caller's actual retention (approximate, `rating >= 3`) overall + a
+/// rolling daily series (US-10.3, D1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RetentionStats {
+    /// Overall retention across all reviews (0.0 when none).
+    pub overall_retention: f64,
+    pub total_reviews: i64,
+    /// Daily series (local study day → retention).
+    pub series: Vec<RetentionPoint>,
+}
+
+// ---------------------------------------------------------------------------
+// Activity (US-10.5)
+// ---------------------------------------------------------------------------
+
+/// Reviews in a given local hour of the day (0–23).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct HourCount {
+    pub hour: i64,
+    pub count: i64,
+}
+
+/// Reviews on a given local day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct DayCount {
+    pub date: String,
+    pub reviews: i64,
+}
+
+/// Activity statistics (US-10.5): reviews by hour-of-day, the full daily series
+/// (for the calendar heatmap) and streak data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ActivityStats {
+    pub hourly: Vec<HourCount>,
+    pub daily: Vec<DayCount>,
+    pub current_streak: i64,
+    pub longest_streak: i64,
+}
+
+// ---------------------------------------------------------------------------
+// Per-card difficulty (US-10.9)
+// ---------------------------------------------------------------------------
+
+/// A difficult card within a deck across a cohort (teacher view).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CardDifficultyRow {
+    pub card_id: i64,
+    pub front: String,
+    /// Number of "Again" answers across the cohort.
+    pub again_count: i64,
+    /// Total lapses across the cohort.
+    pub lapses: i64,
+    /// Total reviews across the cohort.
+    pub reviews: i64,
+    /// Aggregate retention (good+ / total) for the card.
+    pub retention: f64,
+    /// True when the card is difficult enough to warrant intervention.
+    pub stuck: bool,
+}
+
+/// A per-deck card-difficulty report (US-10.9).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CardDifficultyReport {
+    pub deck_id: i64,
+    pub cards: Vec<CardDifficultyRow>,
+}
+
+// ---------------------------------------------------------------------------
+// Export (US-10.10)
+// ---------------------------------------------------------------------------
+
+/// A CSV export payload (US-10.10). The core/shell render this as a file
+/// download; wrapping the CSV in JSON keeps it on the proven JSON path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExportResponse {
+    pub filename: String,
+    pub csv: String,
 }

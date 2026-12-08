@@ -70,6 +70,26 @@ per-note-type breakdown, and skip most of Anki's stats surface. **This plan
 subsumes them** rather than adding alongside: when the richer version lands, the
 v1 endpoints are either extended or superseded (see §6 decisions).
 
+### Stage 10 delivery (core + server; shell pending)
+
+| Story | Endpoint | Status |
+|---|---|---|
+| US-10.1 | `GET /stats?period&deck_id&note_type_id&tag` | ✅ core+server |
+| US-10.2 | `GET /stats/intervals` | ✅ core+server |
+| US-10.3 | `GET /stats/retention` | ✅ core+server |
+| US-10.4 | filters on `/stats` (deck/note-type/tag) | ✅ core+server |
+| US-10.5 | `GET /stats/activity` | ✅ core+server |
+| US-10.6 | local-day bucketing (all stats) | ✅ server |
+| US-10.7 | `StudentDetail` + `per_deck`/`per_note_type`/`attention` | ✅ core+server |
+| US-10.8 | `ClassAnalytics` + analysis fields | ✅ core+server |
+| US-10.9 | `GET /analytics/cards?deck_id=` | ✅ core+server |
+| US-10.10 | `GET /stats/export?period=` | ✅ core+server |
+| US-10.11 | retention forecast / true retention / future-due | ⏸ deferred (US-2.18b) |
+
+Shell rendering for all of the above is consolidated in
+[`docs/client/CARVEOUT_STATS.md`](../client/CARVEOUT_STATS.md) and
+[`docs/client/CARVEOUT_DASHBOARD.md`](../client/CARVEOUT_DASHBOARD.md).
+
 ---
 
 ## 3. Data model — what's derivable today vs. what needs schema work

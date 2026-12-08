@@ -1,0 +1,324 @@
+//! Stage 10 (US-10.3..10.10) — analytics/statistics endpoints beyond US-10.1/10.2.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use chrono::{Timelike, Utc};
+use common::{UserRole, create_user, seed_studiable_card};
+use http_body_util::BodyExt;
+use serde_json::Value;
+use tower::ServiceExt;
+
+async fn get(app: &common::TestApp, path: &str, token: &str) -> (StatusCode, Value) {
+    let res = app
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(path)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
+
+/// Insert one review now with the given rating/state, plus snapshots.
+async fn review_now(
+    app: &common::TestApp,
+    student_id: i64,
+    card_id: i64,
+    rating: i64,
+    state_before: &str,
+) {
+    sqlx::query(
+        "INSERT INTO reviews (student_id, card_id, rating, reviewed_at, state_before, interval_before, stability_before) \
+         VALUES ($1, $2, $3, $4, $5, 5, 8.0)",
+    )
+    .bind(student_id)
+    .bind(card_id)
+    .bind(rating)
+    .bind(Utc::now())
+    .bind(state_before)
+    .execute(&app.db)
+    .await
+    .expect("insert review");
+}
+
+/// The card's deck_id / note_type_id / note_id.
+async fn card_context(app: &common::TestApp, card_id: i64) -> (i64, i64, i64) {
+    let row: (i64, i64, i64) = sqlx::query_as(
+        "SELECT c.deck_id, n.note_type_id, c.note_id FROM cards c JOIN notes n ON n.id = c.note_id WHERE c.id = $1",
+    )
+    .bind(card_id)
+    .fetch_one(&app.db)
+    .await
+    .expect("card context");
+    row
+}
+
+/// US-10.3 — retention overall + daily series.
+#[tokio::test]
+async fn retention_reports_overall_and_series() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    // 3 good (>=3) + 1 again → 75% retention.
+    review_now(&app, uid, card, 3, "review").await;
+    review_now(&app, uid, card, 4, "review").await;
+    review_now(&app, uid, card, 3, "review").await;
+    review_now(&app, uid, card, 1, "review").await;
+
+    let (status, body) = get(&app, "/stats/retention", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total_reviews"].as_i64(), Some(4));
+    assert!((body["overall_retention"].as_f64().unwrap() - 0.75).abs() < 1e-9);
+    let series = body["series"].as_array().expect("series");
+    assert!(!series.is_empty());
+    assert!((series[0]["retention"].as_f64().unwrap() - 0.75).abs() < 1e-9);
+}
+
+/// US-10.4 — `/stats` narrows by deck, note type, and tag.
+#[tokio::test]
+async fn stats_filter_by_deck_note_type_and_tag() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+    let (deck_id, note_type_id, note_id) = card_context(&app, card).await;
+    review_now(&app, uid, card, 3, "review").await;
+
+    // Attach the tag "biology" to the note.
+    let tag_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tags (name) VALUES ('biology') RETURNING id",
+    )
+    .fetch_one(&app.db)
+    .await
+    .expect("insert tag");
+    sqlx::query("INSERT INTO note_tags (note_id, tag_id) VALUES ($1, $2)")
+        .bind(note_id)
+        .bind(tag_id)
+        .execute(&app.db)
+        .await
+        .expect("link tag");
+
+    // Matching filters → 1 review; non-matching → 0.
+    let (_, ok) = get(&app, &format!("/stats?period=all&deck_id={deck_id}"), &token).await;
+    assert_eq!(ok["reviews"].as_i64(), Some(1), "{ok}");
+
+    let (_, ok) = get(
+        &app,
+        &format!("/stats?period=all&note_type_id={note_type_id}"),
+        &token,
+    )
+    .await;
+    assert_eq!(ok["reviews"].as_i64(), Some(1), "{ok}");
+
+    let (_, ok) = get(&app, "/stats?period=all&tag=biology", &token).await;
+    assert_eq!(ok["reviews"].as_i64(), Some(1), "{ok}");
+
+    let (_, none) = get(&app, "/stats?period=all&deck_id=999999", &token).await;
+    assert_eq!(none["reviews"].as_i64(), Some(0), "{none}");
+
+    let (_, none) = get(&app, "/stats?period=all&tag=nope", &token).await;
+    assert_eq!(none["reviews"].as_i64(), Some(0), "{none}");
+}
+
+/// US-10.5 — activity reports hourly counts, the daily series, and streaks.
+#[tokio::test]
+async fn activity_reports_hourly_daily_and_streaks() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+    review_now(&app, uid, card, 3, "review").await;
+    review_now(&app, uid, card, 3, "review").await;
+
+    let (status, body) = get(&app, "/stats/activity", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let hourly = body["hourly"].as_array().expect("hourly");
+    let now_hour = Utc::now().hour() as i64;
+    let bucket = hourly
+        .iter()
+        .find(|h| h["hour"].as_i64() == Some(now_hour))
+        .expect("current hour bucket");
+    assert_eq!(bucket["count"].as_i64(), Some(2));
+
+    let daily = body["daily"].as_array().expect("daily");
+    assert_eq!(daily.len(), 1);
+    assert_eq!(daily[0]["reviews"].as_i64(), Some(2));
+    assert_eq!(body["current_streak"].as_i64(), Some(1));
+    assert_eq!(body["longest_streak"].as_i64(), Some(1));
+}
+
+/// US-10.7 — student detail carries per-deck/per-note-type breakdowns + attention.
+#[tokio::test]
+async fn student_detail_includes_breakdowns_and_attention() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (teacher_id, teacher_token) = create_user(&app, UserRole::Teacher).await;
+    let (student_id, _student_token) = create_user(&app, UserRole::Student).await;
+
+    // Teacher-owned class with the student enrolled.
+    let class_id: i64 = sqlx::query_scalar(
+        "INSERT INTO classes (school_id, name, created_by) VALUES (1, 'Bio', $1) RETURNING id",
+    )
+    .bind(teacher_id)
+    .fetch_one(&app.db)
+    .await
+    .expect("insert class");
+    sqlx::query(
+        "INSERT INTO class_members (class_id, user_id, role, joined_at) VALUES ($1, $2, 'student'::membership_role, now())",
+    )
+    .bind(class_id)
+    .bind(student_id)
+    .execute(&app.db)
+    .await
+    .expect("enroll student");
+
+    let card = seed_studiable_card(&app, student_id, "review", 0, 3, 0).await;
+    for _ in 0..3 {
+        review_now(&app, student_id, card, 4, "review").await;
+    }
+
+    let (status, body) = get(
+        &app,
+        &format!("/analytics/classes/{class_id}/students/{student_id}"),
+        &teacher_token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert!(!body["per_deck"].as_array().expect("per_deck").is_empty());
+    assert!(!body["per_note_type"].as_array().expect("per_note_type").is_empty());
+    // Fresh reviews today → not inactive; high retention → likely no signals,
+    // but the `attention` array must exist.
+    assert!(body["attention"].is_array());
+}
+
+/// US-10.8 — class analytics carries retention series, state distribution, and
+/// deck coverage.
+#[tokio::test]
+async fn class_analytics_includes_series_states_and_coverage() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (teacher_id, teacher_token) = create_user(&app, UserRole::Teacher).await;
+    let (student_id, _student_token) = create_user(&app, UserRole::Student).await;
+
+    let class_id: i64 = sqlx::query_scalar(
+        "INSERT INTO classes (school_id, name, created_by) VALUES (1, 'Bio', $1) RETURNING id",
+    )
+    .bind(teacher_id)
+    .fetch_one(&app.db)
+    .await
+    .expect("insert class");
+    sqlx::query(
+        "INSERT INTO class_members (class_id, user_id, role, joined_at) VALUES ($1, $2, 'student'::membership_role, now())",
+    )
+    .bind(class_id)
+    .bind(student_id)
+    .execute(&app.db)
+    .await
+    .expect("enroll student");
+
+    // Student studies a card; the deck is assigned to the class.
+    let card = seed_studiable_card(&app, student_id, "review", 0, 3, 0).await;
+    let (deck_id, _, _) = card_context(&app, card).await;
+    sqlx::query(
+        "INSERT INTO deck_classes (deck_id, class_id, added_at) VALUES ($1, $2, now())",
+    )
+    .bind(deck_id)
+    .bind(class_id)
+    .execute(&app.db)
+    .await
+    .expect("assign deck to class");
+    review_now(&app, student_id, card, 3, "review").await;
+
+    let (status, body) = get(&app, &format!("/analytics/classes/{class_id}"), &teacher_token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert!(!body["retention_series"].as_array().expect("retention_series").is_empty());
+    assert_eq!(body["student_state_distribution"]["review"].as_i64(), Some(1));
+    let coverage = body["deck_coverage"].as_array().expect("deck_coverage");
+    assert_eq!(coverage.len(), 1);
+    assert_eq!(coverage[0]["deck_id"].as_i64(), Some(deck_id));
+}
+
+/// US-10.9 — per-card difficulty report for a deck the teacher owns.
+#[tokio::test]
+async fn card_difficulty_ranks_cards_for_owner() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (teacher_id, teacher_token) = create_user(&app, UserRole::Teacher).await;
+    let (student_id, _student_token) = create_user(&app, UserRole::Student).await;
+
+    // Deck owned by the teacher.
+    let card = seed_studiable_card(&app, teacher_id, "review", 0, 1, 0).await;
+    let (deck_id, _, _) = card_context(&app, card).await;
+
+    // A student answers the card "Again" a lot.
+    for _ in 0..5 {
+        review_now(&app, student_id, card, 1, "review").await;
+    }
+
+    let (status, body) = get(
+        &app,
+        &format!("/analytics/cards?deck_id={deck_id}"),
+        &teacher_token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deck_id"].as_i64(), Some(deck_id));
+    let cards = body["cards"].as_array().expect("cards");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["again_count"].as_i64(), Some(5));
+    assert_eq!(cards[0]["stuck"].as_bool(), Some(true));
+}
+
+/// US-10.9 — a non-owner teacher cannot read another teacher's deck difficulty.
+#[tokio::test]
+async fn card_difficulty_forbidden_for_non_owner() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (owner_id, _owner_token) = create_user(&app, UserRole::Teacher).await;
+    let (_other_id, other_token) = create_user(&app, UserRole::Teacher).await;
+
+    let card = seed_studiable_card(&app, owner_id, "review", 0, 1, 0).await;
+    let (deck_id, _, _) = card_context(&app, card).await;
+
+    let (status, _) = get(
+        &app,
+        &format!("/analytics/cards?deck_id={deck_id}"),
+        &other_token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// US-10.10 — the export endpoint returns a CSV payload.
+#[tokio::test]
+async fn export_returns_csv() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+    review_now(&app, uid, card, 3, "review").await;
+    review_now(&app, uid, card, 1, "review").await;
+
+    let (status, body) = get(&app, "/stats/export?period=all", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["filename"].as_str().unwrap().ends_with(".csv"));
+    let csv = body["csv"].as_str().expect("csv");
+    assert!(csv.starts_with("date,reviews,retention"), "{csv}");
+    assert_eq!(csv.lines().count(), 2, "header + one day: {csv}");
+}

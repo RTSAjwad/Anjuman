@@ -2914,10 +2914,14 @@ panels is part of the Stats-screen shell carve-out
 
 **Acceptance criteria**
 
-- [ ] `GET /stats/retention` returns actual retention (D1: `rating >= 3` share,
+- [x] `GET /stats/retention` returns actual retention (D1: `rating >= 3` share,
       labelled approximate) overall + a rolling time series.
-- [ ] Core event + `view` field + test named per criterion.
-- [ ] (True/predicted retention is **out of scope here** — US-10.11.)
+- [x] Core event + `view` field + test named per criterion. *(`RetentionRequested`
+      / `RetentionResult` → `view.retention_stats`; `retention_reports_overall_and_series` +
+      `retention_requested_emits_get`/`retention_result_populates_view`.)*
+- [x] (True/predicted retention is **out of scope here** — US-10.11.)
+
+**Status — core + server done; shell pending** (`CARVEOUT_STATS.md`).
 
 #### US-10.4 — Subject filters (deck / note type / tag) on the stats
 
@@ -2927,11 +2931,15 @@ panels is part of the Stats-screen shell carve-out
 
 **Acceptance criteria**
 
-- [ ] `GET /stats` accepts `deck_id` / `note_type_id` / `tag` filters (JOINs to
+- [x] `GET /stats` accepts `deck_id` / `note_type_id` / `tag` filters (JOINs to
       `cards → notes → note_types` / `decks` / `note_tags`), consistently across
       every box.
-- [ ] Core filter type + events; `view` reflects the active filter; tests per
-      criterion. (Arbitrary `search` stays out — stage-6 search engine.)
+- [x] Core filter type + events; `view` reflects the active filter; tests per
+      criterion. *(`StatsFilter { deck_id, note_type_id, tag }` on
+      `StatsRequested`; `stats_filter_by_deck_note_type_and_tag` +
+      `stats_requested_with_filter_emits_query`.)* Arbitrary `search` stays out.
+
+**Status — core + server done; shell pending** (`CARVEOUT_STATS.md`).
 
 #### US-10.5 — Hourly breakdown, calendar-heatmap data, longest streak
 
@@ -2942,10 +2950,13 @@ streak,
 
 **Acceptance criteria**
 
-- [ ] `GET /stats/activity` returns reviews-by-hour + the full daily series (for
-      the heatmap) + longest streak.
-- [ ] Core + `view` + tests per criterion (heatmap grid is shell rendering of the
-      series — no core change for the grid itself).
+- [x] `GET /stats/activity` returns reviews-by-hour + the full daily series (for
+      the heatmap) + longest streak. *(also current streak.)*
+- [x] Core + `view` + tests per criterion. *(`ActivityRequested`/`ActivityResult`
+      → `view.activity`; `activity_reports_hourly_daily_and_streaks` +
+      `activity_requested_emits_get`/`activity_result_populates_view`.)*
+
+**Status — core + server done; shell pending** (`CARVEOUT_STATS.md`).
 
 #### US-10.6 — Timezone-correct bucketing + sessions/streak formalization
 
@@ -2955,11 +2966,16 @@ streak,
 
 **Acceptance criteria**
 
-- [ ] Replace `DATE_TRUNC('day', …)` (UTC) with bucketing in the student's own
+- [x] Replace `DATE_TRUNC('day', …)` (UTC) with bucketing in the student's own
       zone/`day_start_hour` (D4); class roll-ups use the school-default boundary.
-- [ ] Formalize a "session" gap threshold (D6) if the stats surface one.
-- [ ] `server/tests/` test per criterion (mirror the existing `study.rs`
-      `day_start_*` tests).
+      *(stats `AT TIME ZONE`/`make_interval`; `compute_daily_breakdown` localised;
+      class series uses UTC/school-default.)*
+- [x] Formalize a "session" gap threshold (D6) if the stats surface one. *(A
+      session == a distinct local study day; streaks are day-based.)*
+- [x] `server/tests/` test per criterion. *(5 `day_start_local_*` / streak unit
+      tests in `stats.rs`, mirroring `study.rs`.)*
+
+**Status — done (core + server).**
 
 #### US-10.7 — Per-student intelligence (extend v1 `StudentDetail`)
 
@@ -2970,11 +2986,14 @@ attention signals,
 
 **Acceptance criteria**
 
-- [ ] Extend `GET /analytics/classes/{id}/students/{sid}` (or a new
+- [x] Extend `GET /analytics/classes/{id}/students/{sid}` (or a new
       `GET /analytics/students/{sid}` scoped to visible classes) with per-deck/
       note-type breakdown and the formalized attention-rule set (inactive N days,
-      low retention, high lapse).
-- [ ] Core + shell extend `student_detail`; tests per criterion.
+      low retention, high lapse). *(extended in place: `per_deck`, `per_note_type`,
+      `attention` on `StudentDetail`.)*
+- [x] Core + shell extend `student_detail`; tests per criterion. *(core
+      `StudentDetailView` extended; `student_detail_includes_breakdowns_and_attention`.)*
+      Shell rendering pending (`CARVEOUT_DASHBOARD.md`).
 
 #### US-10.8 — Per-class + school dashboard (extend v1 `dashboard`)
 
@@ -2985,11 +3004,13 @@ anomalies,
 
 **Acceptance criteria**
 
-- [ ] Extend `GET /dashboard` and `GET /analytics/classes/{id}` with cohort
+- [x] Extend `GET /dashboard` and `GET /analytics/classes/{id}` with cohort
       retention curve, student-state distribution, deck coverage, and anomaly
-      signalling.
-- [ ] Core + shell; tests per criterion. (Class visibility follows the
-      no-admin-trump rule — admins see only their own/member classes.)
+      signalling. *(`ClassAnalytics` gains `retention_series`,
+      `student_state_distribution`, `deck_coverage`, `anomaly`.)*
+- [x] Core + shell; tests per criterion. *(core `ClassAnalyticsView` extended;
+      `class_analytics_includes_series_states_and_coverage`.)* Shell rendering
+      pending (`CARVEOUT_DASHBOARD.md`).
 
 #### US-10.9 — Per-card difficulty + cohort retention
 
@@ -2999,11 +3020,13 @@ anomalies,
 
 **Acceptance criteria**
 
-- [ ] `GET /analytics/cards?filter=…` (or per-deck) returns difficulty ranking
+- [x] `GET /analytics/cards?filter=…` (or per-deck) returns difficulty ranking
       (Again/lapse counts across the cohort) + per-card cohort retention + a
-      "stuck card" signal.
-- [ ] Core + shell; tests per criterion (reuse the v1 `most_difficult_cards`
-      shape where it fits).
+      "stuck card" signal. *(`GET /analytics/cards?deck_id=`; owner-gated.)*
+- [x] Core + shell; tests per criterion. *(`CardDifficultyRequested` →
+      `view.card_difficulty`; `card_difficulty_ranks_cards_for_owner`,
+      `card_difficulty_forbidden_for_non_owner` + core tests.)* Shell rendering
+      pending (`CARVEOUT_STATS.md`).
 
 #### US-10.10 — Export (CSV)
 
@@ -3013,8 +3036,10 @@ anomalies,
 
 **Acceptance criteria**
 
-- [ ] An export endpoint (or `?format=csv`) for the relevant tables (D8).
-- [ ] Core/shell wire the download; test per criterion.
+- [x] An export endpoint (or `?format=csv`) for the relevant tables (D8).
+      *(`GET /stats/export?period=` → `ExportResponse { filename, csv }`.)*
+- [x] Core/shell wire the download; test per criterion. *(`ExportRequested` →
+      `view.export`; `export_returns_csv` + core tests.)*
 
 #### US-10.11 — *Deferred:* retention forecast + true retention + future-due
 

@@ -17,9 +17,11 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
 use anjuman_contracts::analytics::{
-    AnswerButtonCounts, AttentionStudent, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint,
-    DashboardResponse, DifficultCard, IntervalStats, StatBucket, StateReviewCounts, StatsPeriod,
-    StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
+    ActivityStats, AnswerButtonCounts, AttentionStudent, Breakdown, CardDifficultyReport,
+    CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint, DashboardResponse,
+    DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount, IntervalStats, RetentionPoint,
+    RetentionStats, StatBucket, StateReviewCounts, StatsPeriod, StatsSummary, StudentDetail,
+    StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, UserResponse};
 use anjuman_contracts::cards::{
@@ -148,6 +150,10 @@ impl Modify for SecurityAddon {
         my_stats,
         stats,
         stats_intervals,
+        stats_retention,
+        stats_activity,
+        stats_export,
+        card_difficulty,
         my_daily,
         class_analytics,
         student_detail,
@@ -185,6 +191,16 @@ impl Modify for SecurityAddon {
             IntervalStats,
             StatBucket,
             TrendPoint,
+            RetentionStats,
+            RetentionPoint,
+            ActivityStats,
+            HourCount,
+            DayCount,
+            CardDifficultyReport,
+            CardDifficultyRow,
+            Breakdown,
+            DeckCoverage,
+            ExportResponse,
             CardSummary,
             ReviewedCardState,
             StudyCard,
@@ -1232,6 +1248,62 @@ fn stats() {}
     )
 )]
 fn stats_intervals() {}
+
+#[utoipa::path(
+    get,
+    path = "/stats/retention",
+    tag = "analytics",
+    operation_id = "statsRetention",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "Actual retention + daily series", body = RetentionStats)
+    )
+)]
+fn stats_retention() {}
+
+#[utoipa::path(
+    get,
+    path = "/stats/activity",
+    tag = "analytics",
+    operation_id = "statsActivity",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "Hourly/daily activity + streaks", body = ActivityStats)
+    )
+)]
+fn stats_activity() {}
+
+#[utoipa::path(
+    get,
+    path = "/stats/export",
+    tag = "analytics",
+    operation_id = "statsExport",
+    security(("bearerAuth" = [])),
+    params(
+        ("period" = Option<String>, Query, description = "today | month | all (default: month)")
+    ),
+    responses(
+        (status = 200, description = "CSV export of the daily review series", body = ExportResponse)
+    )
+)]
+fn stats_export() {}
+
+#[utoipa::path(
+    get,
+    path = "/analytics/cards",
+    tag = "analytics",
+    operation_id = "cardDifficulty",
+    security(("bearerAuth" = [])),
+    params(
+        ("deck_id" = i64, Query, description = "Deck id (required)"),
+        ("limit" = Option<i64>, Query, description = "Max cards (default 50, max 200)")
+    ),
+    responses(
+        (status = 200, description = "Per-card difficulty report", body = CardDifficultyReport),
+        (status = 403, description = "Only the deck owner (teacher/admin) can view this", body = MessageResponse)
+    )
+)]
+fn card_difficulty() {}
 
 #[utoipa::path(
     get,

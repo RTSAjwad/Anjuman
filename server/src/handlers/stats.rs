@@ -1,35 +1,45 @@
-// Single-user statistics (US-10.1).
+// Single-user statistics (stage 10: US-10.1..10.5, 10.6, 10.10).
 //
-// `GET /stats?period=today|month|all` returns the caller's own review summary:
-// review count, time spent, answer-button histogram, prior-state histogram, and
-// current card-state counts — the core of Anki's stats screen, scoped to the
-// authenticated user.
+//   GET /stats?period=today|month|all&deck_id&note_type_id&tag
+//   GET /stats/intervals
+//   GET /stats/retention
+//   GET /stats/activity
+//   GET /stats/export?period=...
 //
-// Time bucketing here uses UTC day/month boundaries (`start_of_today` /
-// `start_of_month`), matching the existing v1 analytics. Honouring the user's
-// `day_start_hour`/timezone is US-10.6 (decision D4), deliberately out of scope
-// for this story.
+// All scoped to the authenticated user. Daily bucketing respects the student's
+// `day_start_hour` + IANA timezone (US-10.6 / D4) via `AT TIME ZONE`, matching
+// the scheduler's `day_start_local` in `study.rs`; period *boundaries* are
+// computed in Rust with the same wall-clock rule.
 
 use axum::{
     Json,
     extract::{Query, State},
     http::StatusCode,
 };
-use chrono::{Datelike, Utc};
+use chrono::{Datelike, Duration, Utc};
+use chrono_tz::Tz;
 use sqlx::FromRow;
+use std::str::FromStr;
 
 use anjuman_contracts::analytics::{
-    AnswerButtonCounts, CardStateCounts, IntervalStats, StatBucket, StatsPeriod, StatsSummary,
+    ActivityStats, AnswerButtonCounts, CardStateCounts, DayCount, ExportResponse, HourCount,
+    IntervalStats, RetentionPoint, RetentionStats, StatBucket, StatsPeriod, StatsSummary,
     StateReviewCounts, TrendPoint,
 };
 
 use crate::{auth::AuthUser, state::AppState};
 
-/// Query parameters for `GET /stats`.
+/// Query parameters for `GET /stats` and `GET /stats/export`.
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct StatsQuery {
     /// `today` | `month` | `all` (defaults to `month`, Anki's default view).
     pub period: Option<String>,
+    /// US-10.4 — restrict to one deck.
+    pub deck_id: Option<i64>,
+    /// US-10.4 — restrict to one note type.
+    pub note_type_id: Option<i64>,
+    /// US-10.4 — restrict to notes carrying this tag (exact name).
+    pub tag: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -55,36 +65,133 @@ struct CardCountRow {
     total_count: i64,
 }
 
-fn start_of_today() -> chrono::DateTime<Utc> {
-    Utc::now()
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .unwrap()
-        .and_utc()
+#[derive(FromRow)]
+struct ValueCountRow {
+    value: i64,
+    count: i64,
 }
 
-fn start_of_month() -> chrono::DateTime<Utc> {
-    let now = Utc::now();
-    now.date_naive()
-        .with_day(1)
-        .unwrap()
-        .and_hms_opt(0, 0, 0)
-        .unwrap()
-        .and_utc()
+#[derive(FromRow)]
+struct TrendRow {
+    day: chrono::DateTime<Utc>,
+    average: f64,
+}
+
+#[derive(FromRow)]
+struct RetentionRow {
+    day: String,
+    reviews: i64,
+    good: i64,
+}
+
+// ---------------------------------------------------------------------------
+// Timezone-aware day boundaries (US-10.6 / D4)
+// ---------------------------------------------------------------------------
+
+/// The most recent `day_start_hour` wall-clock boundary in `tz`, as a UTC
+/// instant. Mirrors `study::day_start_local` (kept local to this module so the
+/// stats surface owns its own tested copy — the AC asks to mirror those tests).
+pub(crate) fn day_start_local(now: chrono::DateTime<Utc>, day_start_hour: i64, tz: Tz) -> chrono::DateTime<Utc> {
+    let local = now.with_timezone(&tz);
+    let local_date = local.date_naive();
+    let candidate = local_date.and_hms_opt(day_start_hour as u32, 0, 0).unwrap();
+    let boundary = if local.time() >= candidate.time() {
+        candidate
+    } else {
+        candidate - Duration::days(1)
+    };
+    boundary
+        .and_local_timezone(tz)
+        .earliest()
+        .map(|d| d.with_timezone(&Utc))
+        .unwrap_or(now)
+}
+
+/// Read the student's `(day_start_hour, timezone string)`; defaults (4, "UTC").
+pub(crate) async fn day_start_prefs(db: &sqlx::PgPool, user_id: i64) -> (i64, String) {
+    let row = sqlx::query!(
+        "SELECT day_start_hour, timezone FROM user_preferences WHERE user_id = $1",
+        user_id
+    )
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    row.map(|r| (r.day_start_hour, r.timezone))
+        .unwrap_or((4, "UTC".to_string()))
+}
+
+pub(crate) fn parse_tz(s: &str) -> Tz {
+    Tz::from_str(s).unwrap_or(Tz::UTC)
+}
+
+/// The label (`YYYY-MM-DD`) of the local study day that `now` falls in.
+pub(crate) fn today_label(now: chrono::DateTime<Utc>, day_start_hour: i64, tz: Tz) -> chrono::NaiveDate {
+    let boundary = day_start_local(now, day_start_hour, tz);
+    boundary.with_timezone(&tz).date_naive()
+}
+
+fn start_of_today(today: chrono::NaiveDate) -> chrono::DateTime<Utc> {
+    today.and_hms_opt(0, 0, 0).unwrap().and_utc()
+}
+
+fn start_of_month(today: chrono::NaiveDate) -> chrono::DateTime<Utc> {
+    today.with_day(1).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc()
 }
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-/// The lower bound of the period, or `None` for "all time".
-fn period_start(period: StatsPeriod) -> Option<chrono::DateTime<Utc>> {
+/// Resolve the period boundary. `today`/`month` are anchored to the local
+/// study day (`today`), `all` is unbounded.
+fn period_start(
+    period: StatsPeriod,
+    today: chrono::NaiveDate,
+) -> Option<chrono::DateTime<Utc>> {
     match period {
-        StatsPeriod::Today => Some(start_of_today()),
-        StatsPeriod::Month => Some(start_of_month()),
+        StatsPeriod::Today => Some(start_of_today(today)),
+        StatsPeriod::Month => Some(start_of_month(today)),
         StatsPeriod::All => None,
     }
 }
+
+fn parse_period(raw: Option<&str>) -> Result<StatsPeriod, (StatusCode, &'static str)> {
+    match raw {
+        None | Some("") => Ok(StatsPeriod::Month),
+        Some(s) => StatsPeriod::parse(s)
+            .ok_or((StatusCode::BAD_REQUEST, "period must be today, month, or all")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared SQL fragments for the review/card filters (US-10.4)
+// ---------------------------------------------------------------------------
+
+/// `FROM`/`WHERE` for review aggregates. Binds: `$1` student, `$2` since,
+/// `$3` deck_id, `$4` note_type_id, `$5` tag.
+const REVIEW_SCOPE: &str = "FROM reviews r \
+    JOIN cards c ON c.id = r.card_id \
+    JOIN notes n ON n.id = c.note_id \
+    WHERE r.student_id = $1 \
+      AND ($2::timestamptz IS NULL OR r.reviewed_at >= $2) \
+      AND ($3::bigint IS NULL OR c.deck_id = $3) \
+      AND ($4::bigint IS NULL OR n.note_type_id = $4) \
+      AND ($5::text IS NULL OR EXISTS ( \
+            SELECT 1 FROM note_tags nt JOIN tags tg ON tg.id = nt.tag_id \
+            WHERE nt.note_id = n.id AND tg.name = $5))";
+
+/// `FROM`/`WHERE` for current card-state counts. Binds: `$1` student,
+/// `$2` deck_id, `$3` note_type_id, `$4` tag.
+const CARD_SCOPE: &str = "FROM student_card_states scs \
+    JOIN cards c ON c.id = scs.card_id \
+    JOIN notes n ON n.id = c.note_id \
+    WHERE scs.student_id = $1 \
+      AND ($2::bigint IS NULL OR c.deck_id = $2) \
+      AND ($3::bigint IS NULL OR n.note_type_id = $3) \
+      AND ($4::text IS NULL OR EXISTS ( \
+            SELECT 1 FROM note_tags nt JOIN tags tg ON tg.id = nt.tag_id \
+            WHERE nt.note_id = n.id AND tg.name = $4))";
 
 /// `GET /stats` — the caller's single-user statistics summary.
 pub async fn stats(
@@ -92,57 +199,67 @@ pub async fn stats(
     State(state): State<AppState>,
     Query(params): Query<StatsQuery>,
 ) -> Result<Json<StatsSummary>, (StatusCode, &'static str)> {
-    let period = match params.period.as_deref() {
-        None | Some("") => StatsPeriod::Month,
-        Some(s) => StatsPeriod::parse(s)
-            .ok_or((StatusCode::BAD_REQUEST, "period must be today, month, or all"))?,
-    };
-    let since = period_start(period);
+    let period = parse_period(params.period.as_deref())?;
+    let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+    let today = today_label(Utc::now(), hour, parse_tz(&tz_str));
+    let since = period_start(period, today);
+    let deck = params.deck_id;
+    let nt = params.note_type_id;
+    let tag = params.tag.clone();
 
-    let reviews: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM reviews \
-         WHERE student_id = $1 AND ($2::timestamptz IS NULL OR reviewed_at >= $2)",
-    )
+    let db_err = |_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error");
+
+    let reviews: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) {}",
+        REVIEW_SCOPE
+    ))
     .bind(claims.sub)
     .bind(since)
+    .bind(deck)
+    .bind(nt)
+    .bind(&tag)
     .fetch_one(&state.db)
     .await
-    .map_err(|e| {
-        eprintln!("stats reviews query error: {e}");
-        (StatusCode::INTERNAL_SERVER_ERROR, "Database error")
-    })?;
+    .map_err(db_err)?;
 
-    let time_spent_seconds: i64 = sqlx::query_scalar(
-        "SELECT CAST(COALESCE(SUM(response_time_ms), 0) / 1000 AS BIGINT) FROM reviews \
-         WHERE student_id = $1 AND ($2::timestamptz IS NULL OR reviewed_at >= $2)",
-    )
+    let time_spent_seconds: i64 = sqlx::query_scalar(&format!(
+        "SELECT CAST(COALESCE(SUM(r.response_time_ms), 0) / 1000 AS BIGINT) {}",
+        REVIEW_SCOPE
+    ))
     .bind(claims.sub)
     .bind(since)
+    .bind(deck)
+    .bind(nt)
+    .bind(&tag)
     .fetch_one(&state.db)
     .await
-    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    .map_err(db_err)?;
 
-    let average_rating: f64 = sqlx::query_scalar(
-        "SELECT COALESCE(AVG(CAST(rating AS REAL)), 0.0) FROM reviews \
-         WHERE student_id = $1 AND ($2::timestamptz IS NULL OR reviewed_at >= $2)",
-    )
+    let average_rating: f64 = sqlx::query_scalar(&format!(
+        "SELECT COALESCE(AVG(CAST(r.rating AS REAL)), 0.0) {}",
+        REVIEW_SCOPE
+    ))
     .bind(claims.sub)
     .bind(since)
+    .bind(deck)
+    .bind(nt)
+    .bind(&tag)
     .fetch_one(&state.db)
     .await
-    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    .map_err(db_err)?;
 
-    // Answer-button histogram (rating 1..=4 → Again/Hard/Good/Easy).
-    let answer_rows: Vec<AnswerRow> = sqlx::query_as(
-        "SELECT rating, COUNT(*) AS count FROM reviews \
-         WHERE student_id = $1 AND ($2::timestamptz IS NULL OR reviewed_at >= $2) \
-         GROUP BY rating",
-    )
+    let answer_rows: Vec<AnswerRow> = sqlx::query_as(&format!(
+        "SELECT r.rating AS rating, COUNT(*) AS count {} GROUP BY r.rating",
+        REVIEW_SCOPE
+    ))
     .bind(claims.sub)
     .bind(since)
+    .bind(deck)
+    .bind(nt)
+    .bind(&tag)
     .fetch_all(&state.db)
     .await
-    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    .map_err(db_err)?;
 
     let mut answer_buttons = AnswerButtonCounts::default();
     for row in answer_rows {
@@ -155,17 +272,18 @@ pub async fn stats(
         }
     }
 
-    // Reviews grouped by prior state.
-    let state_rows: Vec<StateRow> = sqlx::query_as(
-        "SELECT state_before, COUNT(*) AS count FROM reviews \
-         WHERE student_id = $1 AND ($2::timestamptz IS NULL OR reviewed_at >= $2) \
-         GROUP BY state_before",
-    )
+    let state_rows: Vec<StateRow> = sqlx::query_as(&format!(
+        "SELECT r.state_before AS state_before, COUNT(*) AS count {} GROUP BY r.state_before",
+        REVIEW_SCOPE
+    ))
     .bind(claims.sub)
     .bind(since)
+    .bind(deck)
+    .bind(nt)
+    .bind(&tag)
     .fetch_all(&state.db)
     .await
-    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    .map_err(db_err)?;
 
     let mut state_reviews = StateReviewCounts::default();
     for row in state_rows {
@@ -178,22 +296,25 @@ pub async fn stats(
         }
     }
 
-    // Current card-state counts (not period-scoped).
-    let counts: CardCountRow = sqlx::query_as(
+    let counts: CardCountRow = sqlx::query_as(&format!(
         "SELECT \
-            COUNT(*) FILTER (WHERE state = 'new') AS new_count, \
-            COUNT(*) FILTER (WHERE state = 'learning') AS learning_count, \
-            COUNT(*) FILTER (WHERE state = 'review') AS review_count, \
-            COUNT(*) FILTER (WHERE state = 'relearning') AS relearning_count, \
-            COUNT(*) FILTER (WHERE suspended) AS suspended_count, \
-            COUNT(*) FILTER (WHERE buried_at IS NOT NULL) AS buried_count, \
+            COUNT(*) FILTER (WHERE scs.state = 'new') AS new_count, \
+            COUNT(*) FILTER (WHERE scs.state = 'learning') AS learning_count, \
+            COUNT(*) FILTER (WHERE scs.state = 'review') AS review_count, \
+            COUNT(*) FILTER (WHERE scs.state = 'relearning') AS relearning_count, \
+            COUNT(*) FILTER (WHERE scs.suspended) AS suspended_count, \
+            COUNT(*) FILTER (WHERE scs.buried_at IS NOT NULL) AS buried_count, \
             COUNT(*) AS total_count \
-         FROM student_card_states WHERE student_id = $1",
-    )
+         {}",
+        CARD_SCOPE
+    ))
     .bind(claims.sub)
+    .bind(deck)
+    .bind(nt)
+    .bind(&tag)
     .fetch_one(&state.db)
     .await
-    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    .map_err(db_err)?;
 
     Ok(Json(StatsSummary {
         period,
@@ -214,20 +335,10 @@ pub async fn stats(
     }))
 }
 
-#[derive(FromRow)]
-struct ValueCountRow {
-    value: i64,
-    count: i64,
-}
+// ---------------------------------------------------------------------------
+// Intervals (US-10.2)
+// ---------------------------------------------------------------------------
 
-#[derive(FromRow)]
-struct TrendRow {
-    day: chrono::DateTime<Utc>,
-    average: f64,
-}
-
-/// `GET /stats/intervals` — interval/stability/difficulty histograms plus the
-/// interval/stability trends from the pre-review snapshots (US-10.2).
 async fn fetch_distribution(
     db: &sqlx::PgPool,
     student_id: i64,
@@ -266,11 +377,12 @@ async fn fetch_trend(
         .collect())
 }
 
+/// `GET /stats/intervals` — interval/stability/difficulty histograms plus the
+/// interval/stability trends from the pre-review snapshots (US-10.2).
 pub async fn intervals(
     AuthUser(claims): AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<IntervalStats>, (StatusCode, &'static str)> {
-    // Current review-card interval distribution (whole days).
     let interval_distribution = fetch_distribution(
         &state.db,
         claims.sub,
@@ -282,7 +394,6 @@ pub async fn intervals(
     )
     .await?;
 
-    // Current stability distribution (rounded days) across studied cards.
     let stability_distribution = fetch_distribution(
         &state.db,
         claims.sub,
@@ -293,7 +404,6 @@ pub async fn intervals(
     )
     .await?;
 
-    // Current difficulty distribution (rounded).
     let difficulty_distribution = fetch_distribution(
         &state.db,
         claims.sub,
@@ -304,7 +414,6 @@ pub async fn intervals(
     )
     .await?;
 
-    // Interval trend from the stored pre-review snapshots.
     let interval_trend = fetch_trend(
         &state.db,
         claims.sub,
@@ -315,7 +424,6 @@ pub async fn intervals(
     )
     .await?;
 
-    // Stability trend from the stored pre-review snapshots.
     let stability_trend = fetch_trend(
         &state.db,
         claims.sub,
@@ -333,4 +441,270 @@ pub async fn intervals(
         interval_trend,
         stability_trend,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Retention (US-10.3)
+// ---------------------------------------------------------------------------
+
+/// `GET /stats/retention` — actual retention (approximate, `rating >= 3`) overall
+/// plus a rolling daily series, bucketed by the student's local study day.
+pub async fn retention(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<RetentionStats>, (StatusCode, &'static str)> {
+    let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+
+    // Entire-history retention, bucketed by local study day.
+    let rows: Vec<RetentionRow> = sqlx::query_as(
+        "SELECT \
+            to_char(DATE_TRUNC('day', (r.reviewed_at AT TIME ZONE $2) - make_interval(hours => $3)), 'YYYY-MM-DD') AS day, \
+            COUNT(*) AS reviews, \
+            SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END) AS good \
+         FROM reviews r \
+         WHERE r.student_id = $1 \
+         GROUP BY day ORDER BY day",
+    )
+    .bind(claims.sub)
+    .bind(&tz_str)
+    .bind(hour as i32)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    let total: i64 = rows.iter().map(|r| r.reviews).sum();
+    let good: i64 = rows.iter().map(|r| r.good).sum();
+    let overall_retention = if total > 0 {
+        round2(good as f64 / total as f64)
+    } else {
+        0.0
+    };
+
+    let series = rows
+        .into_iter()
+        .map(|r| RetentionPoint {
+            date: r.day,
+            reviews: r.reviews,
+            retention: if r.reviews > 0 {
+                round2(r.good as f64 / r.reviews as f64)
+            } else {
+                0.0
+            },
+        })
+        .collect();
+
+    Ok(Json(RetentionStats {
+        overall_retention,
+        total_reviews: total,
+        series,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Activity (US-10.5)
+// ---------------------------------------------------------------------------
+
+/// `GET /stats/activity` — reviews by hour-of-day, the full daily series (for a
+/// calendar heatmap), and current/longest streaks (local study days).
+pub async fn activity(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<ActivityStats>, (StatusCode, &'static str)> {
+    let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+
+    let hourly_rows: Vec<ValueCountRow> = sqlx::query_as(
+        "SELECT EXTRACT(hour FROM (r.reviewed_at AT TIME ZONE $2))::bigint AS value, COUNT(*) AS count \
+         FROM reviews r WHERE r.student_id = $1 \
+         GROUP BY value ORDER BY value",
+    )
+    .bind(claims.sub)
+    .bind(&tz_str)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    let hourly: Vec<HourCount> = hourly_rows
+        .into_iter()
+        .map(|r| HourCount {
+            hour: r.value,
+            count: r.count,
+        })
+        .collect();
+
+    let daily_rows: Vec<RetentionRow> = sqlx::query_as(
+        "SELECT \
+            to_char(DATE_TRUNC('day', (r.reviewed_at AT TIME ZONE $2) - make_interval(hours => $3)), 'YYYY-MM-DD') AS day, \
+            COUNT(*) AS reviews, \
+            0::bigint AS good \
+         FROM reviews r \
+         WHERE r.student_id = $1 \
+         GROUP BY day ORDER BY day",
+    )
+    .bind(claims.sub)
+    .bind(&tz_str)
+    .bind(hour as i32)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    let daily: Vec<DayCount> = daily_rows
+        .into_iter()
+        .map(|r| DayCount {
+            date: r.day,
+            reviews: r.reviews,
+        })
+        .collect();
+
+    // Streaks from the distinct local study days.
+    let today = today_label(Utc::now(), hour, parse_tz(&tz_str));
+    let days: Vec<chrono::NaiveDate> = daily
+        .iter()
+        .filter_map(|d| chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok())
+        .collect();
+
+    let longest_streak = longest_streak(&days);
+    let current_streak = current_streak(&days, today);
+
+    Ok(Json(ActivityStats {
+        hourly,
+        daily,
+        current_streak,
+        longest_streak,
+    }))
+}
+
+/// The length of the longest run of consecutive calendar days.
+pub(crate) fn longest_streak(days: &[chrono::NaiveDate]) -> i64 {
+    let mut sorted: Vec<chrono::NaiveDate> = days.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut best = 0i64;
+    let mut run = 0i64;
+    let mut prev: Option<chrono::NaiveDate> = None;
+    for d in sorted {
+        run = match prev {
+            Some(p) if d == p + Duration::days(1) => run + 1,
+            _ => 1,
+        };
+        best = best.max(run);
+        prev = Some(d);
+    }
+    best
+}
+
+/// The run of consecutive days ending today (or yesterday, if today is empty).
+pub(crate) fn current_streak(days: &[chrono::NaiveDate], today: chrono::NaiveDate) -> i64 {
+    let set: std::collections::HashSet<chrono::NaiveDate> = days.iter().copied().collect();
+    let mut cursor = if set.contains(&today) {
+        today
+    } else {
+        today - Duration::days(1)
+    };
+    let mut streak = 0i64;
+    while set.contains(&cursor) {
+        streak += 1;
+        cursor -= Duration::days(1);
+    }
+    streak
+}
+
+// ---------------------------------------------------------------------------
+// Export (US-10.10)
+// ---------------------------------------------------------------------------
+
+/// `GET /stats/export?period=...` — a CSV of the caller's daily review series.
+pub async fn export(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<StatsQuery>,
+) -> Result<Json<ExportResponse>, (StatusCode, &'static str)> {
+    let period = parse_period(params.period.as_deref())?;
+    let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+    let today = today_label(Utc::now(), hour, parse_tz(&tz_str));
+    let since = period_start(period, today);
+
+    let rows: Vec<RetentionRow> = sqlx::query_as(
+        "SELECT \
+            to_char(DATE_TRUNC('day', (r.reviewed_at AT TIME ZONE $2) - make_interval(hours => $3)), 'YYYY-MM-DD') AS day, \
+            COUNT(*) AS reviews, \
+            SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END) AS good \
+         FROM reviews r \
+         WHERE r.student_id = $1 AND ($4::timestamptz IS NULL OR r.reviewed_at >= $4) \
+         GROUP BY day ORDER BY day",
+    )
+    .bind(claims.sub)
+    .bind(&tz_str)
+    .bind(hour as i32)
+    .bind(since)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    let mut csv = String::from("date,reviews,retention\n");
+    for r in &rows {
+        let retention = if r.reviews > 0 {
+            round2(r.good as f64 / r.reviews as f64)
+        } else {
+            0.0
+        };
+        csv.push_str(&format!("{},{},{}\n", r.day, r.reviews, retention));
+    }
+
+    Ok(Json(ExportResponse {
+        filename: format!("anjuman-stats-{}.csv", period.as_str()),
+        csv,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Timelike};
+
+    fn utc(y: i32, m: u32, d: u32, h: u32, mi: u32) -> chrono::DateTime<Utc> {
+        Utc.with_ymd_and_hms(y, m, d, h, mi, 0).unwrap()
+    }
+
+    /// US-10.6 — the day boundary is the most recent `day_start_hour` wall clock
+    /// in the given zone, expressed back in UTC.
+    #[test]
+    fn day_start_local_midnight_utc() {
+        // 2026-12-08 02:00 UTC, day start 4 → boundary is 2026-12-07 04:00 UTC.
+        let b = day_start_local(utc(2026, 12, 8, 2, 0), 4, Tz::UTC);
+        assert_eq!(b, utc(2026, 12, 7, 4, 0));
+    }
+
+    #[test]
+    fn day_start_local_after_boundary_is_today() {
+        let b = day_start_local(utc(2026, 12, 8, 10, 0), 4, Tz::UTC);
+        assert_eq!(b, utc(2026, 12, 8, 4, 0));
+    }
+
+    #[test]
+    fn day_start_local_respects_zone() {
+        // 2026-12-08 01:00 UTC is 2026-12-08 12:00 in Sydney (UTC+11 in Dec).
+        // With day start 4, the boundary is 2026-12-08 04:00 Sydney = 17:00 UTC prev day.
+        let tz = parse_tz("Australia/Sydney");
+        let b = day_start_local(utc(2026, 12, 8, 1, 0), 4, tz);
+        // Local is 12:00 on the 8th; boundary 04:00 on the 8th Sydney.
+        assert_eq!(b.with_timezone(&tz).date_naive(), chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
+        assert_eq!(b.with_timezone(&tz).hour(), 4);
+    }
+
+    #[test]
+    fn longest_streak_counts_consecutive_days() {
+        let d = |day| chrono::NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        // 1,2,3 and 5,6 → longest 3.
+        assert_eq!(longest_streak(&[d(1), d(2), d(3), d(5), d(6)]), 3);
+        assert_eq!(longest_streak(&[]), 0);
+    }
+
+    #[test]
+    fn current_streak_ends_today_or_yesterday() {
+        let d = |day| chrono::NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        // Ends today (8): 6,7,8 → 3.
+        assert_eq!(current_streak(&[d(6), d(7), d(8)], d(8)), 3);
+        // Today empty but yesterday (7) consistent: 6,7 → 2.
+        assert_eq!(current_streak(&[d(6), d(7)], d(8)), 2);
+        // Gap → 0.
+        assert_eq!(current_streak(&[d(1)], d(8)), 0);
+    }
 }
