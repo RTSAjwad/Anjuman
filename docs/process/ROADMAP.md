@@ -2797,6 +2797,217 @@ c th- [x] Convert the inline `claims.role == Student` deny-gates in `search_user
 
 ---
 
+## 10. Statistics, analytics & dashboard   `[ ]`
+
+Anki's stats screen reproduced for the single user, **plus** the teacher/admin
+multi-tenant analytics Anki has no equivalent for (per-card / per-student /
+per-class). The authoritative feature matrix, data-model notes, and the D1–D9
+implementation decisions live in [`docs/support/statistics.md`](../support/statistics.md);
+stories below are derived from it.
+
+Two layers share the `reviews` fact table:
+
+1. **Single-user parity** — Anki's stats, scoped to the caller's own collection
+   (what a student sees, and what a teacher sees about themselves).
+2. **Multi-tenant intelligence** — teacher/admin roll-ups across the card /
+   student / class / deck / note-type axes (the "more than Anki" part).
+
+A v1 approximation already ships (`/dashboard`, `/analytics/me`,
+`/analytics/me/daily`, `/analytics/classes/{id}`,
+`/analytics/classes/{id}/students/{sid}`; core surface in `1e2d291`). **This
+stage subsumes it** (extend-in-place where compatible, new endpoints for new
+shapes — decision D9), it does not add a parallel surface.
+
+### Settled decisions (locked 2026-12)
+
+- **New stage 10** (not folded into the frontend stage).
+- **Full Anki parity minus SM-2-only stats.** Implement every stat the FSRS-only,
+  multi-tenant model supports; the only ⚪ rows are ease-based (no FSRS meaning).
+- **Forecast deferred.** Retention *forecast*, true retention, and future-due are
+  **coupled to US-2.18b** (the FSRS optimizer's memory-state reconstruction) and
+  are **not** scheduled here — captured as US-10.11 for shape only.
+- **D1–D9** (retention proxy, interval/stability snapshots, `review_kind`,
+  timezone bucketing, live-vs-materialized roll-ups, session/streak thresholds,
+  leaderboard privacy, export, v1 endpoint fate) — recommendations in
+  [`docs/support/statistics.md`](../support/statistics.md) §9; each is finalized
+  when its story starts.
+
+### Stories
+
+> Sequencing: parity (US-10.1–10.6) first, then the multi-tenant layer
+> (US-10.7–10.9), then export (US-10.10). Each story is core-first-then-shell and
+> carries a `shared`/`server/tests/` test named after each acceptance criterion
+> (PIPELINE §4).
+
+#### US-10.1 — Single-user stats: period selector, counts, reviews, answer buttons, time
+
+**As** a signed-in user,
+**I want** to see my own review statistics for today / this month / all time —
+card counts, review counts, answer-button shares, and time spent,
+**so that** I can see my progress like Anki's stats screen.
+
+**Acceptance criteria**
+
+- [ ] `GET /stats` (new) accepts a `period` (`today`/`month`/`all`) and returns a
+      summary: review count, time spent, answer-button histogram, prior-state
+      histogram, and card-state counts (new/learning/review/relearning +
+      suspended/buried). Scoped to the caller.
+- [ ] Optionally a `GET /stats/counts` for the card-count box alone (or folded in).
+- [ ] Core: `StatsRequested { period }` / `StatsResult` → `view.stats` (Facet
+      mirror; dates pre-formatted).
+- [ ] Each criterion has a `server/tests/` (or `shared`) test named after it.
+
+**Shell contract:** a Stats screen (top-level route) rendering the summary boxes,
+period toggle, and answer-button/state histograms from `view.stats`.
+
+#### US-10.2 — Intervals + stability/difficulty histograms
+
+**As** a signed-in user,
+**I want** interval and FSRS stability/difficulty distributions (and over time),
+**so that** I can see how my scheduling is evolving.
+
+**Acceptance criteria**
+
+- [ ] **D2 migration:** add `interval_before` (and `stability_before`) to `reviews`,
+      written in the answer path (`reviews::submit` / study advance), so trends are
+      readable not reconstructed. Backfill is best-effort (NULL for old rows).
+- [ ] `GET /stats/intervals` returns the current-interval distribution + the
+      interval/stability trend from the stored snapshots.
+- [ ] Core event + `view` field; Facet mirror (histogram buckets as `Vec<(i64,i64)>`).
+- [ ] Test named per criterion.
+
+#### US-10.3 — Retention (actual, approximate) + retention over time
+
+**As** a signed-in user,
+**I want** my actual retention (and how it trends),
+**so that** I can gauge whether my scheduling is working.
+
+**Acceptance criteria**
+
+- [ ] `GET /stats/retention` returns actual retention (D1: `rating >= 3` share,
+      labelled approximate) overall + a rolling time series.
+- [ ] Core event + `view` field + test named per criterion.
+- [ ] (True/predicted retention is **out of scope here** — US-10.11.)
+
+#### US-10.4 — Subject filters (deck / note type / tag) on the stats
+
+**As** a signed-in user,
+**I want** to scope my stats to a deck, note type, or tag,
+**so that** I can drill into a subset like Anki's filter.
+
+**Acceptance criteria**
+
+- [ ] `GET /stats` accepts `deck_id` / `note_type_id` / `tag` filters (JOINs to
+      `cards → notes → note_types` / `decks` / `note_tags`), consistently across
+      every box.
+- [ ] Core filter type + events; `view` reflects the active filter; tests per
+      criterion. (Arbitrary `search` stays out — stage-6 search engine.)
+
+#### US-10.5 — Hourly breakdown, calendar-heatmap data, longest streak
+
+**As** a signed-in user,
+**I want** an hourly activity breakdown, heatmap-ready daily data, and my longest
+streak,
+**so that** the stats screen matches Anki's depth.
+
+**Acceptance criteria**
+
+- [ ] `GET /stats/activity` returns reviews-by-hour + the full daily series (for
+      the heatmap) + longest streak.
+- [ ] Core + `view` + tests per criterion (heatmap grid is shell rendering of the
+      series — no core change for the grid itself).
+
+#### US-10.6 — Timezone-correct bucketing + sessions/streak formalization
+
+**As** a signed-in user,
+**I want** "daily" stats to respect my study-day boundary and timezone,
+**so that** a review at 1am counts on the correct day.
+
+**Acceptance criteria**
+
+- [ ] Replace `DATE_TRUNC('day', …)` (UTC) with bucketing in the student's own
+      zone/`day_start_hour` (D4); class roll-ups use the school-default boundary.
+- [ ] Formalize a "session" gap threshold (D6) if the stats surface one.
+- [ ] `server/tests/` test per criterion (mirror the existing `study.rs`
+      `day_start_*` tests).
+
+#### US-10.7 — Per-student intelligence (extend v1 `StudentDetail`)
+
+**As** a teacher/admin,
+**I want** a richer per-student view — progress, per-deck/note-type strengths,
+attention signals,
+**so that** I can coach a specific student.
+
+**Acceptance criteria**
+
+- [ ] Extend `GET /analytics/classes/{id}/students/{sid}` (or a new
+      `GET /analytics/students/{sid}` scoped to visible classes) with per-deck/
+      note-type breakdown and the formalized attention-rule set (inactive N days,
+      low retention, high lapse).
+- [ ] Core + shell extend `student_detail`; tests per criterion.
+
+#### US-10.8 — Per-class + school dashboard (extend v1 `dashboard`)
+
+**As** a teacher/admin,
+**I want** a class/school dashboard with cohort retention, activity, coverage, and
+anomalies,
+**so that** I can run my classes.
+
+**Acceptance criteria**
+
+- [ ] Extend `GET /dashboard` and `GET /analytics/classes/{id}` with cohort
+      retention curve, student-state distribution, deck coverage, and anomaly
+      signalling.
+- [ ] Core + shell; tests per criterion. (Class visibility follows the
+      no-admin-trump rule — admins see only their own/member classes.)
+
+#### US-10.9 — Per-card difficulty + cohort retention
+
+**As** a teacher/admin,
+**I want** to rank difficult cards and see a card's retention across a cohort,
+**so that** I can intervene on weak material.
+
+**Acceptance criteria**
+
+- [ ] `GET /analytics/cards?filter=…` (or per-deck) returns difficulty ranking
+      (Again/lapse counts across the cohort) + per-card cohort retention + a
+      "stuck card" signal.
+- [ ] Core + shell; tests per criterion (reuse the v1 `most_difficult_cards`
+      shape where it fits).
+
+#### US-10.10 — Export (CSV)
+
+**As** a teacher/admin,
+**I want** to export a class/student/card stats table as CSV,
+**so that** I can analyse it elsewhere.
+
+**Acceptance criteria**
+
+- [ ] An export endpoint (or `?format=csv`) for the relevant tables (D8).
+- [ ] Core/shell wire the download; test per criterion.
+
+#### US-10.11 — *Deferred:* retention forecast + true retention + future-due
+
+**As** a signed-in user,
+**I want** Anki's retention *forecast* and future-due projection,
+**so that** I can see predicted retention at my target and upcoming workload.
+
+**Deferred (locked 2026-12).** Coupled to **US-2.18b** (FSRS parameter optimizer),
+which builds the memory-state reconstruction these need. Not scheduled in stage
+10; recorded here so the shape is known. When US-2.18b lands, this becomes the
+surface that consumes its forecast model.
+
+### Definition of done (stage 10)
+
+- Every story: `cargo build` + `cargo test` green in the affected workspace; a
+  named test per acceptance criterion; OpenAPI regenerates with route coverage
+  updated for any new route; no new warnings.
+- The v1 analytics endpoints are extended in place (D9), not duplicated.
+- [`docs/support/statistics.md`](../support/statistics.md) statuses updated as
+  stories land.
+
+---
+
 ## Notes
 
 - **Ordering rationale:** task 1 is invisible-but-risky infrastructure (no API
@@ -2811,6 +3022,11 @@ c th- [x] Convert the inline `claims.role == Student` deny-gates in `search_user
   Task 9 (permissions) consolidates authorization behind a capability seam and
   is a prerequisite for task 7; it is staged last only to keep the backlog
   ordering stable and may be pulled forward when task 7 becomes current work.
+  Task 10 (statistics/analytics/dashboard) reproduces Anki's single-user stats
+  plus the multi-tenant teacher/admin analytics Anki lacks; it spans server +
+  contracts + core + shell, so it is its own stage rather than a frontend
+  sub-task. Its forecast/true-retention work is deferred and coupled to the
+  FSRS optimizer (US-2.18b). See [`docs/support/statistics.md`](../support/statistics.md).
 - **Not implemented: full Anki gather→sort parity** — true parity still needs
   a two-phase gather-then-sort pipeline, which contradicts our stateless,
   sessionless study design, so we approximate with gather-primary sort-secondary

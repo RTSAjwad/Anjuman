@@ -27,6 +27,7 @@ Stories in `ROADMAP.md` are derived from them.
 | [`support/deck-options.md`](./support/deck-options.md) | roadmap task 2 | Anki deck-options feature parity (FSRS vs SM-2 classification). |
 | [`support/preferences.md`](./support/preferences.md) | roadmap task 3 | Anki preferences feature parity (server-side subset). |
 | [`support/screens.md`](./support/screens.md) | roadmap task 4 | Client screens + client-side behaviour matrix. |
+| [`support/statistics.md`](./support/statistics.md) | statistics/analytics stage | Stats, analytics & dashboard: Anki parity + teacher/admin extensions. |
 
 ## Client architecture & guides
 
