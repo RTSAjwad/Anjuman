@@ -118,3 +118,96 @@ pub struct AttentionStudent {
     pub retention: f64,
     pub class_name: String,
 }
+
+// ---------------------------------------------------------------------------
+// Single-user statistics (US-10.1)
+// ---------------------------------------------------------------------------
+
+/// The time window a single-user stats summary covers (Anki's Today /
+/// This Month / All Time toggle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum StatsPeriod {
+    Today,
+    Month,
+    All,
+}
+
+impl StatsPeriod {
+    /// Parse a `period` query value (`today`/`month`/`all`).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "today" => Some(Self::Today),
+            "month" => Some(Self::Month),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    /// The canonical lowercase string form.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Month => "month",
+            Self::All => "all",
+        }
+    }
+}
+
+/// Per-answer-button review counts (Anki's Again / Hard / Good / Easy).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AnswerButtonCounts {
+    pub again: i64,
+    pub hard: i64,
+    pub good: i64,
+    pub easy: i64,
+}
+
+/// Review counts grouped by the card's state *before* the review was answered
+/// (Anki's "Reviews by state").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct StateReviewCounts {
+    pub new: i64,
+    pub learning: i64,
+    pub review: i64,
+    pub relearning: i64,
+}
+
+/// Current card-state counts for the caller (Anki's "Card Counts" box). This is
+/// the *current* scheduling state, **not** scoped to the period.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CardStateCounts {
+    pub new: i64,
+    pub learning: i64,
+    pub review: i64,
+    pub relearning: i64,
+    pub suspended: i64,
+    pub buried: i64,
+    pub total: i64,
+}
+
+/// A single-user statistics summary for a period (US-10.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct StatsSummary {
+    /// The period this summary covers.
+    pub period: StatsPeriod,
+    /// Reviews answered in the period.
+    pub reviews: i64,
+    /// Time spent reviewing in the period, in whole seconds.
+    pub time_spent_seconds: i64,
+    /// Average answer-button rating over the period (1.0–4.0; 0 when no reviews).
+    pub average_rating: f64,
+    /// Answer-button histogram over the period.
+    pub answer_buttons: AnswerButtonCounts,
+    /// Reviews grouped by prior state over the period.
+    pub state_reviews: StateReviewCounts,
+    /// Current card-state counts (not period-scoped).
+    pub card_counts: CardStateCounts,
+}

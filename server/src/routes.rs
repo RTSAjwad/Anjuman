@@ -12,7 +12,7 @@ use crate::{
     handlers::{
         admin_users, analytics, card_browser, card_mod, classes, dashboard, deck_options_handler,
         decks, health, login, logout, me, note_types_handler, notes, preferences, reviews, search_users,
-        study, tags, users,
+        stats, study, tags, users,
     },
     openapi::ApiDoc,
     state::AppState,
@@ -109,6 +109,7 @@ pub fn router(state: AppState) -> Router {
         // Analytics
         // Dashboard
         .route("/dashboard", get(dashboard::dashboard))
+        .route("/stats", get(stats::stats))
         .route("/analytics/me", get(analytics::my_stats))
         .route("/analytics/me/daily", get(analytics::my_daily))
         .route("/analytics/classes/{id}", get(analytics::class_analytics))

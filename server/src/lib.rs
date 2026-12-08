@@ -37,6 +37,7 @@ pub mod handlers {
     pub mod preferences;
     pub mod reviews;
     pub mod search_users;
+    pub mod stats;
     pub mod study;
     pub mod tags;
     pub mod users;

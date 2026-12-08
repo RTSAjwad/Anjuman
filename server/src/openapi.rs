@@ -17,8 +17,9 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
 use anjuman_contracts::analytics::{
-    AttentionStudent, ClassAnalytics, ClassCard, DailyPoint, DashboardResponse, DifficultCard,
-    StudentDetail, StudentStats, StudentStatsWithEmail,
+    AnswerButtonCounts, AttentionStudent, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint,
+    DashboardResponse, DifficultCard, StateReviewCounts, StatsPeriod, StatsSummary, StudentDetail,
+    StudentStats, StudentStatsWithEmail,
 };
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, UserResponse};
 use anjuman_contracts::cards::{
@@ -145,6 +146,7 @@ impl Modify for SecurityAddon {
         update_deck_options,
         delete_deck_options,
         my_stats,
+        stats,
         my_daily,
         class_analytics,
         student_detail,
@@ -174,6 +176,11 @@ impl Modify for SecurityAddon {
             ClassCard,
             DifficultCard,
             StudentStatsWithEmail,
+            StatsSummary,
+            StatsPeriod,
+            AnswerButtonCounts,
+            StateReviewCounts,
+            CardStateCounts,
             CardSummary,
             ReviewedCardState,
             StudyCard,
@@ -1193,6 +1200,22 @@ fn delete_deck_options() {}
     )
 )]
 fn my_stats() {}
+
+#[utoipa::path(
+    get,
+    path = "/stats",
+    tag = "analytics",
+    operation_id = "stats",
+    security(("bearerAuth" = [])),
+    params(
+        ("period" = Option<String>, Query, description = "today | month | all (default: month)")
+    ),
+    responses(
+        (status = 200, description = "Single-user stats summary", body = StatsSummary),
+        (status = 400, description = "Invalid period", body = MessageResponse)
+    )
+)]
+fn stats() {}
 
 #[utoipa::path(
     get,

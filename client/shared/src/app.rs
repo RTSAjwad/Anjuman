@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, Permissions, UserResponse};
 use anjuman_contracts::analytics::{
-    AttentionStudent, ClassAnalytics, ClassCard, DailyPoint, DashboardResponse, DifficultCard,
-    StudentDetail, StudentStats, StudentStatsWithEmail,
+    AnswerButtonCounts, AttentionStudent, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint,
+    DashboardResponse, DifficultCard, StateReviewCounts, StatsSummary, StudentDetail, StudentStats,
+    StudentStatsWithEmail,
 };
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
@@ -90,6 +91,31 @@ pub enum CurrentRoute {
     NoteTypes,
     Classes,
     Dashboard,
+}
+
+/// The time window a single-user stats request covers (US-10.1), mirroring
+/// Anki's Today / This Month / All Time toggle. Core-local `Facet` enum (the
+/// wire vocabulary is `anjuman_contracts::analytics::StatsPeriod`; this is the
+/// FFI-crossing form the shell sends via `Event::StatsRequested`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum StatsPeriod {
+    Today,
+    #[default]
+    Month,
+    All,
+}
+
+impl StatsPeriod {
+    /// The `period` query-string value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Month => "month",
+            Self::All => "all",
+        }
+    }
 }
 
 /// The entire application state.
@@ -194,6 +220,10 @@ pub struct Model {
     pub student_detail: Option<StudentDetail>,
     /// A human-readable error from the last dashboard/analytics request, if any.
     pub analytics_error: Option<String>,
+    /// The caller's single-user stats summary (from `GET /stats`), if loaded.
+    pub stats: Option<StatsSummary>,
+    /// A human-readable error from the last stats request, if any.
+    pub stats_error: Option<String>,
     /// The notes browser result set (from `GET /notes`).
     pub notes: Vec<NoteResponse>,
     /// Notes page info (page/per-page/total).
@@ -608,6 +638,13 @@ pub enum Event {
         student_id: i64,
     },
 
+    // --- Single-user statistics (US-10.1) ---
+
+    /// Fetch the caller's single-user stats summary (`GET /stats`).
+    StatsRequested {
+        period: StatsPeriod,
+    },
+
     // --- Core-local completion events (never cross the FFI boundary) ---
 
     #[serde(skip)]
@@ -824,6 +861,10 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    StatsResult(#[facet(opaque)] crux_http::Result<crux_http::Response<StatsSummary>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
     NotesResult(#[facet(opaque)] crux_http::Result<crux_http::Response<NoteBrowserPage>>),
 
     #[serde(skip)]
@@ -1028,6 +1069,10 @@ pub struct ViewModel {
     pub student_detail: Option<StudentDetailView>,
     /// A human-readable error from the last dashboard/analytics request, if any.
     pub analytics_error: Option<String>,
+    /// The caller's single-user stats summary, if loaded.
+    pub stats: Option<StatsSummaryView>,
+    /// A human-readable error from the last stats request, if any.
+    pub stats_error: Option<String>,
     /// The notes browser results to render (US-4.13).
     pub notes: Vec<NoteView>,
     /// Notes page info.
@@ -1893,6 +1938,99 @@ impl From<&StudentDetail> for StudentDetailView {
     }
 }
 
+/// Answer-button histogram (Facet mirror of `AnswerButtonCounts`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct AnswerButtonCountsView {
+    pub again: i64,
+    pub hard: i64,
+    pub good: i64,
+    pub easy: i64,
+}
+
+impl From<&AnswerButtonCounts> for AnswerButtonCountsView {
+    fn from(a: &AnswerButtonCounts) -> Self {
+        AnswerButtonCountsView {
+            again: a.again,
+            hard: a.hard,
+            good: a.good,
+            easy: a.easy,
+        }
+    }
+}
+
+/// Reviews-by-prior-state histogram (Facet mirror of `StateReviewCounts`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct StateReviewCountsView {
+    pub new: i64,
+    pub learning: i64,
+    pub review: i64,
+    pub relearning: i64,
+}
+
+impl From<&StateReviewCounts> for StateReviewCountsView {
+    fn from(s: &StateReviewCounts) -> Self {
+        StateReviewCountsView {
+            new: s.new,
+            learning: s.learning,
+            review: s.review,
+            relearning: s.relearning,
+        }
+    }
+}
+
+/// Current card-state counts (Facet mirror of `CardStateCounts`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct CardStateCountsView {
+    pub new: i64,
+    pub learning: i64,
+    pub review: i64,
+    pub relearning: i64,
+    pub suspended: i64,
+    pub buried: i64,
+    pub total: i64,
+}
+
+impl From<&CardStateCounts> for CardStateCountsView {
+    fn from(c: &CardStateCounts) -> Self {
+        CardStateCountsView {
+            new: c.new,
+            learning: c.learning,
+            review: c.review,
+            relearning: c.relearning,
+            suspended: c.suspended,
+            buried: c.buried,
+            total: c.total,
+        }
+    }
+}
+
+/// A single-user stats summary (Facet mirror of `StatsSummary`). The `period` is
+/// carried as its lowercase string form.
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct StatsSummaryView {
+    pub period: String,
+    pub reviews: i64,
+    pub time_spent_seconds: i64,
+    pub average_rating: f64,
+    pub answer_buttons: AnswerButtonCountsView,
+    pub state_reviews: StateReviewCountsView,
+    pub card_counts: CardStateCountsView,
+}
+
+impl From<&StatsSummary> for StatsSummaryView {
+    fn from(s: &StatsSummary) -> Self {
+        StatsSummaryView {
+            period: s.period.as_str().to_string(),
+            reviews: s.reviews,
+            time_spent_seconds: s.time_spent_seconds,
+            average_rating: s.average_rating,
+            answer_buttons: AnswerButtonCountsView::from(&s.answer_buttons),
+            state_reviews: StateReviewCountsView::from(&s.state_reviews),
+            card_counts: CardStateCountsView::from(&s.card_counts),
+        }
+    }
+}
+
 /// Build the nested deck tree from the flat `GET /decks` response.
 ///
 /// Children are attached to their parent by `parent_id` (decks whose
@@ -2491,6 +2629,8 @@ impl crux_core::App for Anjuman {
                 model.class_analytics = None;
                 model.student_detail = None;
                 model.analytics_error = None;
+                model.stats = None;
+                model.stats_error = None;
                 model.route = CurrentRoute::DeckList;
                 let clear = crux_kv::KeyValue::delete(TOKEN_KEY).then_send(Event::TokenDeleted);
                 render::render().and(clear)
@@ -3437,6 +3577,30 @@ impl crux_core::App for Anjuman {
 
             Event::StudentDetailResult(Err(e)) => {
                 model.analytics_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::StatsRequested { period } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_error = None;
+                Http::get(format!("{API_URL}/stats?period={}", period.as_str()))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::StatsResult)
+            }
+
+            Event::StatsResult(Ok(mut response)) => {
+                model.stats = Some(response.take_body().expect("stats has a body"));
+                model.stats_error = None;
+                render::render()
+            }
+
+            Event::StatsResult(Err(e)) => {
+                model.stats_error = Some(e.to_string());
                 render::render()
             }
 
@@ -4780,6 +4944,8 @@ impl crux_core::App for Anjuman {
                 class_analytics: model.class_analytics.as_ref().map(ClassAnalyticsView::from),
                 student_detail: model.student_detail.as_ref().map(StudentDetailView::from),
                 analytics_error: model.analytics_error.clone(),
+                stats: model.stats.as_ref().map(StatsSummaryView::from),
+                stats_error: model.stats_error.clone(),
                 notes: model.notes.iter().map(NoteView::from).collect(),
                 notes_page: model.notes_page,
                 notes_per_page: model.notes_per_page,
@@ -4835,6 +5001,8 @@ impl crux_core::App for Anjuman {
                 class_analytics: None,
                 student_detail: None,
                 analytics_error: None,
+                stats: None,
+                stats_error: None,
                 notes: Vec::new(),
                 notes_page: 1,
                 notes_per_page: 50,
@@ -9000,6 +9168,106 @@ mod tests {
         let _ = update(Event::DashboardResult(Err(err)), &mut model);
         let vm = Anjuman.view(&model);
         assert!(vm.analytics_error.is_some());
+    }
+
+    // --------------------------------------------------------------------
+    // US-10.1 — single-user stats
+    // --------------------------------------------------------------------
+
+    fn stats_summary() -> StatsSummary {
+        StatsSummary {
+            period: anjuman_contracts::analytics::StatsPeriod::Month,
+            reviews: 10,
+            time_spent_seconds: 120,
+            average_rating: 3.1,
+            answer_buttons: AnswerButtonCounts {
+                again: 1,
+                hard: 2,
+                good: 5,
+                easy: 2,
+            },
+            state_reviews: StateReviewCounts {
+                new: 3,
+                learning: 2,
+                review: 5,
+                relearning: 0,
+            },
+            card_counts: CardStateCounts {
+                new: 4,
+                learning: 4,
+                review: 12,
+                relearning: 0,
+                suspended: 1,
+                buried: 0,
+                total: 20,
+            },
+        }
+    }
+
+    /// `StatsRequested` emits `GET /stats?period=<period>` with the bearer header.
+    #[test]
+    fn stats_requested_emits_get_with_period() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::StatsRequested {
+                period: StatsPeriod::Today,
+            },
+            &mut model,
+        );
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "GET");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/stats?period=today"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+
+        // `All` maps to `period=all`.
+        let effects = update(
+            Event::StatsRequested {
+                period: StatsPeriod::All,
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => assert_eq!(
+                req.operation.url.as_str(),
+                "http://127.0.0.1:3000/stats?period=all"
+            ),
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `StatsResult(Ok)` populates `view.stats` (all boxes).
+    #[test]
+    fn stats_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(stats_summary()).build();
+        let _ = update(Event::StatsResult(Ok(response)), &mut model);
+
+        let vm = Anjuman.view(&model);
+        let s = vm.stats.expect("stats");
+        assert_eq!(s.period, "month");
+        assert_eq!(s.reviews, 10);
+        assert_eq!(s.time_spent_seconds, 120);
+        assert_eq!(s.answer_buttons.good, 5);
+        assert_eq!(s.state_reviews.review, 5);
+        assert_eq!(s.card_counts.total, 20);
+        assert_eq!(s.card_counts.suspended, 1);
+    }
+
+    /// A stats `Err` surfaces into `view.stats_error`.
+    #[test]
+    fn stats_error_surfaces() {
+        let mut model = authenticated_model();
+        let err = crux_http::testing::rejection::<StatsSummary>(400, "bad period").unwrap_err();
+        let _ = update(Event::StatsResult(Err(err)), &mut model);
+        let vm = Anjuman.view(&model);
+        assert!(vm.stats_error.is_some());
     }
 
     // --------------------------------------------------------------------

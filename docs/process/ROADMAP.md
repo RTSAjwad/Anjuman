@@ -2848,14 +2848,29 @@ card counts, review counts, answer-button shares, and time spent,
 
 **Acceptance criteria**
 
-- [ ] `GET /stats` (new) accepts a `period` (`today`/`month`/`all`) and returns a
+- [x] `GET /stats` (new) accepts a `period` (`today`/`month`/`all`) and returns a
       summary: review count, time spent, answer-button histogram, prior-state
       histogram, and card-state counts (new/learning/review/relearning +
       suspended/buried). Scoped to the caller.
-- [ ] Optionally a `GET /stats/counts` for the card-count box alone (or folded in).
-- [ ] Core: `StatsRequested { period }` / `StatsResult` → `view.stats` (Facet
-      mirror; dates pre-formatted).
-- [ ] Each criterion has a `server/tests/` (or `shared`) test named after it.
+      *(server/src/handlers/stats.rs; `GET /stats` registered in routes.rs.)*
+- [x] Optionally a `GET /stats/counts` for the card-count box alone (or folded in).
+      *Folded into `GET /stats` (`card_counts`); no separate route.*
+- [x] Core: `StatsRequested { period }` / `StatsResult` → `view.stats` (Facet
+      mirror; dates pre-formatted). *(core-local `StatsPeriod` Facet enum +
+      `StatsSummaryView` and its histogram sub-views.)*
+- [x] Each criterion has a `server/tests/` (or `shared`) test named after it.
+      *`server/tests/stats.rs`: `stats_period_filters_reviews`,
+      `stats_histograms_bucket_by_rating_and_state`,
+      `stats_card_state_counts_reflect_current_state`,
+      `stats_invalid_period_is_rejected`; `shared`:
+      `stats_requested_emits_get_with_period`, `stats_result_populates_view`,
+      `stats_error_surfaces`.*
+
+**Status — core + server done (2026-12); shell pending.** `GET /stats` and the
+core surface are implemented and tested. Rendering the Stats screen is the shell
+carve-out (see `docs/client/CARVEOUT_STATS.md`). Time bucketing is UTC
+(`start_of_today`/`start_of_month`); honouring the user's day-start/timezone is
+US-10.6 (D4).
 
 **Shell contract:** a Stats screen (top-level route) rendering the summary boxes,
 period toggle, and answer-button/state histograms from `view.stats`.
