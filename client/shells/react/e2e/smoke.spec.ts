@@ -141,26 +141,27 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await page.mouse.move(0, 0)
   await shot(page, "teacher-stats")
 
-  // Five cards share 1M/3M/1Y now; DOM order is
-  // Answer buttons -> Reviews -> Future due -> Added -> Hourly breakdown.
-  // So the first 3M is Answer buttons, the 2nd 1Y is Reviews, the last 3M is Hourly.
-  const range = (name: string) => page.getByRole("button", { name, exact: true })
+  const cardOf = (title: string) =>
+    page.locator('[data-slot="card"]').filter({ has: page.getByText(title, { exact: true }) })
 
-  // Answer buttons (first 3M in DOM).
-  await range("3M").first().click()
+  // Answer buttons: switch its range to 3M.
+  const answerCard = cardOf("Answer buttons")
+  await answerCard.getByRole("button", { name: "3M", exact: true }).click()
   await expect(page.getByText("Answer buttons")).toBeVisible()
   await shot(page, "teacher-stats-3m")
 
-  // Reviews card: the reviews<->time toggle is unique; its 1Y is the 2nd 1Y.
-  await page.getByRole("button", { name: "Time", exact: true }).click()
+  // Reviews card: reviews<->time toggle + 1Y.
+  const reviewsCard = cardOf("Reviews")
+  await reviewsCard.getByRole("button", { name: "Time", exact: true }).click()
   await expect(page.getByText("Days studied", { exact: true })).toBeVisible()
   await shot(page, "teacher-stats-time")
-  await range("1Y").nth(1).click()
+  await reviewsCard.getByRole("button", { name: "1Y", exact: true }).click()
   await page.waitForTimeout(400)
   await shot(page, "teacher-stats-1y")
 
-  // Hourly breakdown: its 3M is the last 3M in DOM.
-  await range("3M").last().click()
+  // Hourly breakdown: switch to 3M.
+  const hourlyCard = cardOf("Hourly breakdown")
+  await hourlyCard.getByRole("button", { name: "3M", exact: true }).click()
   await page.waitForTimeout(400)
   await shot(page, "teacher-stats-hours-3m")
 

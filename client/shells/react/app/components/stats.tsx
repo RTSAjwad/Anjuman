@@ -280,12 +280,15 @@ export function StatsScreen() {
 
       <TodayCard stats={todayStats} />
 
-      <AnswerButtonsCard
-        stats={answerButtons}
-        period={answerPeriod}
-        onPeriod={setAnswerPeriod}
-        loading={!answerButtons}
+      <FutureDueCard
+        stats={futureDue}
+        range={futureRange}
+        onRange={setFutureRange}
+        backlog={futureBacklog}
+        onBacklog={setFutureBacklog}
       />
+
+      <CalendarCard stats={activity} year={calYear} onYear={setCalYear} />
 
       <ReviewCountsCard
         stats={reviewCounts}
@@ -301,18 +304,6 @@ export function StatsScreen() {
           {cardCounts ? <CardCountsPie counts={cardCounts} /> : <p className="text-sm text-muted-foreground">Loading…</p>}
         </CardContent>
       </Card>
-
-      <FutureDueCard
-        stats={futureDue}
-        range={futureRange}
-        onRange={setFutureRange}
-        backlog={futureBacklog}
-        onBacklog={setFutureBacklog}
-      />
-
-      <AddedCard stats={addedStats} range={addedRange} onRange={setAddedRange} />
-
-      <RetrievabilityCard stats={retrievability} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <DistributionCard
@@ -332,11 +323,22 @@ export function StatsScreen() {
           description="Current FSRS difficulty distribution."
           rows={intervalStats ? intervalStats.difficulty_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
         />
-        <RetentionTableCard table={retentionTable} />
       </div>
 
+      <RetrievabilityCard stats={retrievability} />
+
+      <RetentionTableCard table={retentionTable} />
+
       <HourlyCard stats={hoursStats} period={hourPeriod} onPeriod={setHourPeriod} />
-      <CalendarCard stats={activity} year={calYear} onYear={setCalYear} />
+
+      <AnswerButtonsCard
+        stats={answerButtons}
+        period={answerPeriod}
+        onPeriod={setAnswerPeriod}
+        loading={!answerButtons}
+      />
+
+      <AddedCard stats={addedStats} range={addedRange} onRange={setAddedRange} />
     </div>
   )
 }
