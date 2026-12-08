@@ -2883,13 +2883,28 @@ period toggle, and answer-button/state histograms from `view.stats`.
 
 **Acceptance criteria**
 
-- [ ] **D2 migration:** add `interval_before` (and `stability_before`) to `reviews`,
+- [x] **D2 migration:** add `interval_before` (and `stability_before`) to `reviews`,
       written in the answer path (`reviews::submit` / study advance), so trends are
       readable not reconstructed. Backfill is best-effort (NULL for old rows).
-- [ ] `GET /stats/intervals` returns the current-interval distribution + the
-      interval/stability trend from the stored snapshots.
-- [ ] Core event + `view` field; Facet mirror (histogram buckets as `Vec<(i64,i64)>`).
-- [ ] Test named per criterion.
+      *(migration `0027_reviews_snapshots.sql`; written in `apply_review`, the
+      single shared write path for both `submit_review` and `deck_advance`.)*
+- [x] `GET /stats/intervals` returns the current-interval distribution + the
+      interval/stability trend from the stored snapshots. *(plus current
+      stability/difficulty distributions.)*
+- [x] Core event + `view` field; Facet mirror (histogram buckets as `Vec<(i64,i64)>`).
+      *(`IntervalsRequested`/`IntervalsResult` → `view.interval_stats`
+      (`IntervalStatsView` with `Vec<StatBucketView>` + `Vec<TrendPointView>`; a
+      named bucket struct rather than a bare tuple, for clean `Facet`.)*
+- [x] Test named per criterion. *(`server/tests/stats.rs`:
+      `stats_intervals_reports_distributions_and_trends`,
+      `apply_review_records_interval_and_stability_snapshots`; `shared`:
+      `intervals_requested_emits_get`, `intervals_result_populates_view`,
+      `intervals_error_surfaces`.)*
+
+**Status — core + server done (2026-12); shell pending.** `GET /stats/intervals
+and the core surface are implemented and tested. Rendering the interval/stability
+panels is part of the Stats-screen shell carve-out
+(`docs/client/CARVEOUT_STATS.md`).
 
 #### US-10.3 — Retention (actual, approximate) + retention over time
 

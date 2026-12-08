@@ -262,7 +262,7 @@ pub async fn apply_review(
     let current = sqlx::query!(
         r#"
         SELECT scs.state as "state!: DbCardState", scs.stability, scs.difficulty, scs.last_reviewed_at,
-               scs.reps, scs.lapses, scs.step_index, scs.leech_at, c.deck_id, c.note_id
+               scs.due_at, scs.reps, scs.lapses, scs.step_index, scs.leech_at, c.deck_id, c.note_id
         FROM student_card_states scs
         JOIN cards c ON c.id = scs.card_id
         WHERE scs.student_id = $1 AND scs.card_id = $2
@@ -541,16 +541,34 @@ pub async fn apply_review(
     // enforces the cap so statistics stay trustworthy regardless of client.
     let capped_response_time_ms =
         response_time_ms.map(|ms| ms.min(options.maximum_answer_seconds));
-    sqlx::query!(
-        "INSERT INTO reviews (student_id, card_id, rating, reviewed_at, response_time_ms, state_before, interday) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        student_id,
-        card_id,
-        rating as i64,
-        now,
-        capped_response_time_ms,
-        current.state.as_str(),
-        interday
+
+    // Snapshot the card's interval (whole days) and FSRS stability *before* the
+    // review, so the stats endpoint can render interval/stability trends from
+    // stored data (US-10.2 / D2). An interval is only meaningful for a card in
+    // the `review` state (new/learning/relearning use sub-day steps).
+    let interval_before: Option<i64> = if current.state == DbCardState::Review {
+        match (current.due_at, current.last_reviewed_at) {
+            (Some(due), Some(last)) => Some((due - last).num_days().max(0)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let stability_before = current.stability;
+
+    sqlx::query(
+        "INSERT INTO reviews (student_id, card_id, rating, reviewed_at, response_time_ms, state_before, interday, interval_before, stability_before) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
+    .bind(student_id)
+    .bind(card_id)
+    .bind(rating as i64)
+    .bind(now)
+    .bind(capped_response_time_ms)
+    .bind(current.state.as_str())
+    .bind(interday)
+    .bind(interval_before)
+    .bind(stability_before)
     .execute(&mut *tx)
     .await
     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;

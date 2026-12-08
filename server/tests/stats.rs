@@ -162,3 +162,114 @@ async fn stats_invalid_period_is_rejected() {
     let (status, _) = get(&app, "/stats?period=decade", &token).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// US-10.2 — `GET /stats/intervals` reports the current interval/stability/
+/// difficulty distributions and the interval/stability trends from the stored
+/// pre-review snapshots.
+#[tokio::test]
+async fn stats_intervals_reports_distributions_and_trends() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    // Make the card a mature review card: a 10-day interval, stability 10,
+    // difficulty 5 — so the *current* distributions each have one bucket.
+    let last = Utc::now() - Duration::days(10);
+    sqlx::query(
+        "UPDATE student_card_states \
+         SET stability = 10.0, difficulty = 5.0, last_reviewed_at = $3, due_at = $4 \
+         WHERE student_id = $1 AND card_id = $2",
+    )
+    .bind(uid)
+    .bind(card)
+    .bind(last)
+    .bind(Utc::now())
+    .execute(&app.db)
+    .await
+    .expect("update card state");
+
+    // Two reviews *today* with pre-review snapshots (interval 5d, stability 8).
+    for _ in 0..2 {
+        sqlx::query(
+            "INSERT INTO reviews (student_id, card_id, rating, reviewed_at, state_before, interval_before, stability_before) \
+             VALUES ($1, $2, 3, $3, 'review', 5, 8.0)",
+        )
+        .bind(uid)
+        .bind(card)
+        .bind(Utc::now())
+        .execute(&app.db)
+        .await
+        .expect("insert review snapshot");
+    }
+
+    let (status, body) = get(&app, "/stats/intervals", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Current interval distribution: one card at 10 days.
+    let idist = body["interval_distribution"].as_array().expect("interval_distribution");
+    assert_eq!(idist.len(), 1, "{body}");
+    assert_eq!(idist[0]["value"].as_i64(), Some(10));
+    assert_eq!(idist[0]["count"].as_i64(), Some(1));
+
+    // Current stability distribution: one card, stability rounds to 10.
+    let sdist = body["stability_distribution"].as_array().expect("stability_distribution");
+    assert_eq!(sdist[0]["value"].as_i64(), Some(10));
+
+    // Current difficulty distribution: one card at difficulty 5.
+    let ddist = body["difficulty_distribution"].as_array().expect("difficulty_distribution");
+    assert_eq!(ddist[0]["value"].as_i64(), Some(5));
+
+    // Trends: one review day each, averaging the snapshots (5.0 / 8.0).
+    let itrend = body["interval_trend"].as_array().expect("interval_trend");
+    assert_eq!(itrend.len(), 1, "{body}");
+    assert!((itrend[0]["average"].as_f64().unwrap() - 5.0).abs() < 1e-9);
+
+    let strend = body["stability_trend"].as_array().expect("stability_trend");
+    assert_eq!(strend.len(), 1, "{body}");
+    assert!((strend[0]["average"].as_f64().unwrap() - 8.0).abs() < 1e-9);
+}
+
+/// US-10.2 — the answer path records `interval_before` (for review-state cards)
+/// and `stability_before` on the `reviews` row.
+#[tokio::test]
+async fn apply_review_records_interval_and_stability_snapshots() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, _token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    let last = Utc::now() - Duration::days(10);
+    sqlx::query(
+        "UPDATE student_card_states \
+         SET stability = 10.0, difficulty = 5.0, last_reviewed_at = $3, due_at = $4 \
+         WHERE student_id = $1 AND card_id = $2",
+    )
+    .bind(uid)
+    .bind(card)
+    .bind(last)
+    .bind(Utc::now())
+    .execute(&app.db)
+    .await
+    .expect("update card state");
+
+    anjuman_server::handlers::reviews::apply_review(&app.db, uid, card, 3, None)
+        .await
+        .expect("apply review");
+
+    let row: (Option<i64>, Option<f64>) = sqlx::query_as(
+        "SELECT interval_before, stability_before FROM reviews \
+         WHERE student_id = $1 AND card_id = $2 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(uid)
+    .bind(card)
+    .fetch_one(&app.db)
+    .await
+    .expect("read review snapshot");
+
+    assert_eq!(row.0, Some(10), "interval_before should be the 10-day interval");
+    assert!(
+        (row.1.expect("stability_before present") - 10.0).abs() < 1e-9,
+        "stability_before should be the pre-review stability"
+    );
+}

@@ -18,8 +18,8 @@ use utoipa::{Modify, OpenApi};
 
 use anjuman_contracts::analytics::{
     AnswerButtonCounts, AttentionStudent, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint,
-    DashboardResponse, DifficultCard, StateReviewCounts, StatsPeriod, StatsSummary, StudentDetail,
-    StudentStats, StudentStatsWithEmail,
+    DashboardResponse, DifficultCard, IntervalStats, StatBucket, StateReviewCounts, StatsPeriod,
+    StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, UserResponse};
 use anjuman_contracts::cards::{
@@ -147,6 +147,7 @@ impl Modify for SecurityAddon {
         delete_deck_options,
         my_stats,
         stats,
+        stats_intervals,
         my_daily,
         class_analytics,
         student_detail,
@@ -181,6 +182,9 @@ impl Modify for SecurityAddon {
             AnswerButtonCounts,
             StateReviewCounts,
             CardStateCounts,
+            IntervalStats,
+            StatBucket,
+            TrendPoint,
             CardSummary,
             ReviewedCardState,
             StudyCard,
@@ -1216,6 +1220,18 @@ fn my_stats() {}
     )
 )]
 fn stats() {}
+
+#[utoipa::path(
+    get,
+    path = "/stats/intervals",
+    tag = "analytics",
+    operation_id = "statsIntervals",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "Interval/stability/difficulty histograms and trends", body = IntervalStats)
+    )
+)]
+fn stats_intervals() {}
 
 #[utoipa::path(
     get,

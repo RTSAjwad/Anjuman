@@ -211,3 +211,39 @@ pub struct StatsSummary {
     /// Current card-state counts (not period-scoped).
     pub card_counts: CardStateCounts,
 }
+
+/// A single histogram bucket: a value (e.g. interval days, stability days,
+/// difficulty) and the number of cards/reviews in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct StatBucket {
+    pub value: i64,
+    pub count: i64,
+}
+
+/// A time-series point: a date (`YYYY-MM-DD`) and an average value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TrendPoint {
+    pub date: String,
+    pub average: f64,
+}
+
+/// Interval / stability / difficulty statistics (US-10.2). The `*_distribution`
+/// fields are histograms over the caller's *current* card states; the `*_trend`
+/// fields are averages of the pre-review snapshots recorded on each `reviews`
+/// row (D2), grouped by review day.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct IntervalStats {
+    /// Current review-card interval distribution (interval days → card count).
+    pub interval_distribution: Vec<StatBucket>,
+    /// Current stability distribution (rounded days → card count).
+    pub stability_distribution: Vec<StatBucket>,
+    /// Current difficulty distribution (rounded difficulty → card count).
+    pub difficulty_distribution: Vec<StatBucket>,
+    /// Average pre-review interval per review day.
+    pub interval_trend: Vec<TrendPoint>,
+    /// Average pre-review stability per review day.
+    pub stability_trend: Vec<TrendPoint>,
+}

@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, Permissions, UserResponse};
 use anjuman_contracts::analytics::{
     AnswerButtonCounts, AttentionStudent, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint,
-    DashboardResponse, DifficultCard, StateReviewCounts, StatsSummary, StudentDetail, StudentStats,
-    StudentStatsWithEmail,
+    DashboardResponse, DifficultCard, IntervalStats, StatBucket, StateReviewCounts, StatsSummary,
+    StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
@@ -224,6 +224,10 @@ pub struct Model {
     pub stats: Option<StatsSummary>,
     /// A human-readable error from the last stats request, if any.
     pub stats_error: Option<String>,
+    /// The caller's interval/stability/difficulty stats (from `GET /stats/intervals`).
+    pub interval_stats: Option<IntervalStats>,
+    /// A human-readable error from the last intervals request, if any.
+    pub interval_stats_error: Option<String>,
     /// The notes browser result set (from `GET /notes`).
     pub notes: Vec<NoteResponse>,
     /// Notes page info (page/per-page/total).
@@ -644,6 +648,8 @@ pub enum Event {
     StatsRequested {
         period: StatsPeriod,
     },
+    /// Fetch the caller's interval/stability/difficulty stats (`GET /stats/intervals`).
+    IntervalsRequested,
 
     // --- Core-local completion events (never cross the FFI boundary) ---
 
@@ -865,6 +871,10 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    IntervalsResult(#[facet(opaque)] crux_http::Result<crux_http::Response<IntervalStats>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
     NotesResult(#[facet(opaque)] crux_http::Result<crux_http::Response<NoteBrowserPage>>),
 
     #[serde(skip)]
@@ -1073,6 +1083,10 @@ pub struct ViewModel {
     pub stats: Option<StatsSummaryView>,
     /// A human-readable error from the last stats request, if any.
     pub stats_error: Option<String>,
+    /// The caller's interval/stability/difficulty stats, if loaded.
+    pub interval_stats: Option<IntervalStatsView>,
+    /// A human-readable error from the last intervals request, if any.
+    pub interval_stats_error: Option<String>,
     /// The notes browser results to render (US-4.13).
     pub notes: Vec<NoteView>,
     /// Notes page info.
@@ -2031,6 +2045,72 @@ impl From<&StatsSummary> for StatsSummaryView {
     }
 }
 
+/// A histogram bucket (Facet mirror of `StatBucket`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct StatBucketView {
+    pub value: i64,
+    pub count: i64,
+}
+
+impl From<&StatBucket> for StatBucketView {
+    fn from(b: &StatBucket) -> Self {
+        StatBucketView {
+            value: b.value,
+            count: b.count,
+        }
+    }
+}
+
+/// A time-series point (Facet mirror of `TrendPoint`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct TrendPointView {
+    pub date: String,
+    pub average: f64,
+}
+
+impl From<&TrendPoint> for TrendPointView {
+    fn from(t: &TrendPoint) -> Self {
+        TrendPointView {
+            date: t.date.clone(),
+            average: t.average,
+        }
+    }
+}
+
+/// Interval/stability/difficulty stats (Facet mirror of `IntervalStats`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct IntervalStatsView {
+    pub interval_distribution: Vec<StatBucketView>,
+    pub stability_distribution: Vec<StatBucketView>,
+    pub difficulty_distribution: Vec<StatBucketView>,
+    pub interval_trend: Vec<TrendPointView>,
+    pub stability_trend: Vec<TrendPointView>,
+}
+
+impl From<&IntervalStats> for IntervalStatsView {
+    fn from(s: &IntervalStats) -> Self {
+        IntervalStatsView {
+            interval_distribution: s
+                .interval_distribution
+                .iter()
+                .map(StatBucketView::from)
+                .collect(),
+            stability_distribution: s
+                .stability_distribution
+                .iter()
+                .map(StatBucketView::from)
+                .collect(),
+            difficulty_distribution: s
+                .difficulty_distribution
+                .iter()
+                .map(StatBucketView::from)
+                .collect(),
+            interval_trend: s.interval_trend.iter().map(TrendPointView::from).collect(),
+            stability_trend: s.stability_trend.iter().map(TrendPointView::from).collect(),
+        }
+    }
+}
+
 /// Build the nested deck tree from the flat `GET /decks` response.
 ///
 /// Children are attached to their parent by `parent_id` (decks whose
@@ -2631,6 +2711,8 @@ impl crux_core::App for Anjuman {
                 model.analytics_error = None;
                 model.stats = None;
                 model.stats_error = None;
+                model.interval_stats = None;
+                model.interval_stats_error = None;
                 model.route = CurrentRoute::DeckList;
                 let clear = crux_kv::KeyValue::delete(TOKEN_KEY).then_send(Event::TokenDeleted);
                 render::render().and(clear)
@@ -3601,6 +3683,31 @@ impl crux_core::App for Anjuman {
 
             Event::StatsResult(Err(e)) => {
                 model.stats_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::IntervalsRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.interval_stats_error = None;
+                Http::get(format!("{API_URL}/stats/intervals"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::IntervalsResult)
+            }
+
+            Event::IntervalsResult(Ok(mut response)) => {
+                model.interval_stats =
+                    Some(response.take_body().expect("interval stats has a body"));
+                model.interval_stats_error = None;
+                render::render()
+            }
+
+            Event::IntervalsResult(Err(e)) => {
+                model.interval_stats_error = Some(e.to_string());
                 render::render()
             }
 
@@ -4946,6 +5053,8 @@ impl crux_core::App for Anjuman {
                 analytics_error: model.analytics_error.clone(),
                 stats: model.stats.as_ref().map(StatsSummaryView::from),
                 stats_error: model.stats_error.clone(),
+                interval_stats: model.interval_stats.as_ref().map(IntervalStatsView::from),
+                interval_stats_error: model.interval_stats_error.clone(),
                 notes: model.notes.iter().map(NoteView::from).collect(),
                 notes_page: model.notes_page,
                 notes_per_page: model.notes_per_page,
@@ -5003,6 +5112,8 @@ impl crux_core::App for Anjuman {
                 analytics_error: None,
                 stats: None,
                 stats_error: None,
+                interval_stats: None,
+                interval_stats_error: None,
                 notes: Vec::new(),
                 notes_page: 1,
                 notes_per_page: 50,
@@ -9268,6 +9379,67 @@ mod tests {
         let _ = update(Event::StatsResult(Err(err)), &mut model);
         let vm = Anjuman.view(&model);
         assert!(vm.stats_error.is_some());
+    }
+
+    fn interval_stats() -> IntervalStats {
+        IntervalStats {
+            interval_distribution: vec![StatBucket { value: 10, count: 3 }],
+            stability_distribution: vec![StatBucket { value: 8, count: 2 }],
+            difficulty_distribution: vec![StatBucket { value: 5, count: 4 }],
+            interval_trend: vec![TrendPoint {
+                date: "2026-12-07".to_string(),
+                average: 6.5,
+            }],
+            stability_trend: vec![TrendPoint {
+                date: "2026-12-07".to_string(),
+                average: 7.25,
+            }],
+        }
+    }
+
+    /// `IntervalsRequested` emits `GET /stats/intervals` with the bearer header.
+    #[test]
+    fn intervals_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::IntervalsRequested, &mut model);
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "GET");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/stats/intervals"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `IntervalsResult(Ok)` populates `view.interval_stats` (distributions + trends).
+    #[test]
+    fn intervals_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(interval_stats()).build();
+        let _ = update(Event::IntervalsResult(Ok(response)), &mut model);
+
+        let vm = Anjuman.view(&model);
+        let s = vm.interval_stats.expect("interval_stats");
+        assert_eq!(s.interval_distribution[0].value, 10);
+        assert_eq!(s.interval_distribution[0].count, 3);
+        assert_eq!(s.stability_distribution[0].value, 8);
+        assert_eq!(s.difficulty_distribution[0].value, 5);
+        assert_eq!(s.interval_trend[0].average, 6.5);
+        assert_eq!(s.stability_trend[0].average, 7.25);
+    }
+
+    /// An intervals `Err` surfaces into `view.interval_stats_error`.
+    #[test]
+    fn intervals_error_surfaces() {
+        let mut model = authenticated_model();
+        let err = crux_http::testing::rejection::<IntervalStats>(500, "boom").unwrap_err();
+        let _ = update(Event::IntervalsResult(Err(err)), &mut model);
+        let vm = Anjuman.view(&model);
+        assert!(vm.interval_stats_error.is_some());
     }
 
     // --------------------------------------------------------------------

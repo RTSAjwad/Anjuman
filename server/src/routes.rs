@@ -110,6 +110,7 @@ pub fn router(state: AppState) -> Router {
         // Dashboard
         .route("/dashboard", get(dashboard::dashboard))
         .route("/stats", get(stats::stats))
+        .route("/stats/intervals", get(stats::intervals))
         .route("/analytics/me", get(analytics::my_stats))
         .route("/analytics/me/daily", get(analytics::my_daily))
         .route("/analytics/classes/{id}", get(analytics::class_analytics))

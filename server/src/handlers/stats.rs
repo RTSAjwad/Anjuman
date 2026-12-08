@@ -19,7 +19,8 @@ use chrono::{Datelike, Utc};
 use sqlx::FromRow;
 
 use anjuman_contracts::analytics::{
-    AnswerButtonCounts, CardStateCounts, StatsPeriod, StatsSummary, StateReviewCounts,
+    AnswerButtonCounts, CardStateCounts, IntervalStats, StatBucket, StatsPeriod, StatsSummary,
+    StateReviewCounts, TrendPoint,
 };
 
 use crate::{auth::AuthUser, state::AppState};
@@ -210,5 +211,126 @@ pub async fn stats(
             buried: counts.buried_count,
             total: counts.total_count,
         },
+    }))
+}
+
+#[derive(FromRow)]
+struct ValueCountRow {
+    value: i64,
+    count: i64,
+}
+
+#[derive(FromRow)]
+struct TrendRow {
+    day: chrono::DateTime<Utc>,
+    average: f64,
+}
+
+/// `GET /stats/intervals` — interval/stability/difficulty histograms plus the
+/// interval/stability trends from the pre-review snapshots (US-10.2).
+async fn fetch_distribution(
+    db: &sqlx::PgPool,
+    student_id: i64,
+    sql: &str,
+) -> Result<Vec<StatBucket>, (StatusCode, &'static str)> {
+    let rows: Vec<ValueCountRow> = sqlx::query_as(sql)
+        .bind(student_id)
+        .fetch_all(db)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    Ok(rows
+        .into_iter()
+        .map(|r| StatBucket {
+            value: r.value,
+            count: r.count,
+        })
+        .collect())
+}
+
+async fn fetch_trend(
+    db: &sqlx::PgPool,
+    student_id: i64,
+    sql: &str,
+) -> Result<Vec<TrendPoint>, (StatusCode, &'static str)> {
+    let rows: Vec<TrendRow> = sqlx::query_as(sql)
+        .bind(student_id)
+        .fetch_all(db)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    Ok(rows
+        .into_iter()
+        .map(|r| TrendPoint {
+            date: r.day.format("%Y-%m-%d").to_string(),
+            average: round2(r.average),
+        })
+        .collect())
+}
+
+pub async fn intervals(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<IntervalStats>, (StatusCode, &'static str)> {
+    // Current review-card interval distribution (whole days).
+    let interval_distribution = fetch_distribution(
+        &state.db,
+        claims.sub,
+        "SELECT GREATEST(0, ROUND(EXTRACT(EPOCH FROM (due_at - last_reviewed_at)) / 86400.0))::bigint AS value, \
+                COUNT(*) AS count \
+         FROM student_card_states \
+         WHERE student_id = $1 AND state = 'review' AND due_at IS NOT NULL AND last_reviewed_at IS NOT NULL \
+         GROUP BY value ORDER BY value",
+    )
+    .await?;
+
+    // Current stability distribution (rounded days) across studied cards.
+    let stability_distribution = fetch_distribution(
+        &state.db,
+        claims.sub,
+        "SELECT GREATEST(0, ROUND(stability))::bigint AS value, COUNT(*) AS count \
+         FROM student_card_states \
+         WHERE student_id = $1 AND state IN ('review', 'relearning') AND stability > 0 \
+         GROUP BY value ORDER BY value",
+    )
+    .await?;
+
+    // Current difficulty distribution (rounded).
+    let difficulty_distribution = fetch_distribution(
+        &state.db,
+        claims.sub,
+        "SELECT GREATEST(1, ROUND(difficulty))::bigint AS value, COUNT(*) AS count \
+         FROM student_card_states \
+         WHERE student_id = $1 AND reps > 0 \
+         GROUP BY value ORDER BY value",
+    )
+    .await?;
+
+    // Interval trend from the stored pre-review snapshots.
+    let interval_trend = fetch_trend(
+        &state.db,
+        claims.sub,
+        "SELECT DATE_TRUNC('day', reviewed_at) AS day, AVG(interval_before)::float8 AS average \
+         FROM reviews \
+         WHERE student_id = $1 AND interval_before IS NOT NULL \
+         GROUP BY day ORDER BY day",
+    )
+    .await?;
+
+    // Stability trend from the stored pre-review snapshots.
+    let stability_trend = fetch_trend(
+        &state.db,
+        claims.sub,
+        "SELECT DATE_TRUNC('day', reviewed_at) AS day, AVG(stability_before)::float8 AS average \
+         FROM reviews \
+         WHERE student_id = $1 AND stability_before IS NOT NULL \
+         GROUP BY day ORDER BY day",
+    )
+    .await?;
+
+    Ok(Json(IntervalStats {
+        interval_distribution,
+        stability_distribution,
+        difficulty_distribution,
+        interval_trend,
+        stability_trend,
     }))
 }

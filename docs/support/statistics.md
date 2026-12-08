@@ -106,7 +106,7 @@ The fact table is `reviews`, the per-card state is `student_card_states`:
 | **Retention forecast / future workload** | needs an interval/days horizon + a forecast model from memory states | new (see §5) |
 | **`review_kind` / reset / manual / filtered markers** | the FSRS optimizer and "ignore history before a reset" need per-row provenance that `reviews` lacks | already flagged in ROADMAP US-2.18b |
 | **A clean "ease"-free retention signal** | Anki (SM-2) had *ease*; under FSRS retention ≈ `rating >= 3` is only approximate | decision in §6 |
-| **Historical card **state** snapshot** | `reviews` records `state_before` only; "interval at review" and "stability at review" are not stored, so *interval/ease/stability evolution* graphs can only be reconstructed, not read | new (decision in §6) |
+| **Historical card **state** snapshot** | `reviews` records `state_before` only; "interval at review" and "stability at review" are now **stored** (`interval_before`/`stability_before`, migration 0027, US-10.2) so interval/stability trends are read, not reconstructed | resolved (D2) |
 | **Deck/note-type/tag dimensions on `reviews`** | derivable via JOINs, but a materialized/denormalized roll-up may be wanted at scale | performance decision in §6 |
 
 ---
@@ -165,10 +165,10 @@ Time) and, for some boxes, **chart mode**. Both are reproduced.
 
 | Metric | Status | Notes |
 |---|---|---|
-| Interval distribution (current) | 🟡 | current interval from `student_card_states`; historical interval needs D2 |
-| Interval trend over time | ❌ | needs stored `interval_before` snapshots (D2) |
-| Stability distribution / difficulty distribution | 🟡 | `student_card_states.stability/difficulty` exist; histogram endpoints not built |
-| Stability trend over time | ❌ | needs stored `stability_before` snapshots (D2) |
+| Interval distribution (current) | 🟡 | `GET /stats/intervals` (`interval_distribution` from `student_card_states`); shell rendering pending |
+| Interval trend over time | 🟡 | server+core done via stored `interval_before` snapshots (D2, US-10.2); shell pending |
+| Stability distribution / difficulty distribution | 🟡 | `GET /stats/intervals` (`stability_distribution`/`difficulty_distribution`); shell pending |
+| Stability trend over time | 🟡 | server+core done via stored `stability_before` snapshots (D2, US-10.2); shell pending |
 | **Ease trend / ease distribution** | ⚪ | **SM-2 only** — no FSRS equivalent |
 
 ### 4.6 Retention
