@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useReducer, useRef, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import type {
   ActivityStatsView,
   CardDifficultyReportView,
@@ -9,11 +9,11 @@ import type {
   IntervalStatsView,
   RetentionStatsView,
   StatsPeriod,
-  StatsSummaryView,
+  StatsPeriodSummaryView,
 } from "shared_types/app"
 import {
   StatsFilter as StatsFilterCtor,
-  eventStatsRequested,
+  eventStatsBundleRequested,
   eventIntervalsRequested,
   eventRetentionRequested,
   eventActivityRequested,
@@ -98,62 +98,24 @@ export function StatsScreen() {
   const [pendingExport, setPendingExport] = useState(false)
   const lastExportedAt = useRef(0)
 
-  // Per-period cache: the core has a single `view.stats` slot per (period,
-  // filter), so each card's own Today/Month/All reads a cached snapshot. Fetches
-  // are deduped and serialized (one in flight) to avoid races.
-  const filterSig = `${deckId}|${noteTypeId}|${tag}`
-  const cache = useRef<Map<string, StatsSummaryView>>(new Map())
-  const inFlight = useRef<{ sig: string; period: string } | null>(null)
-  const [tick, bump] = useReducer((n: number) => n + 1, 0)
-
   const intervalStats = view?.interval_stats ?? null
   const retention = view?.retention_stats ?? null
   const activity = view?.activity ?? null
   const exportData = view?.export_data ?? null
   const cardDifficulty = view?.card_difficulty ?? null
 
-  // New filter → drop cached snapshots and start over.
+  // One fetch returns all three periods; each card then picks its own range
+  // client-side. Re-fetch when the shared filters change.
   useEffect(() => {
-    cache.current.clear()
-    inFlight.current = null
-    bump()
+    if (!view) return
+    const filter = new StatsFilterCtor(
+      deckId === NONE ? null : BigInt(deckId),
+      noteTypeId === NONE ? null : BigInt(noteTypeId),
+      tag === NONE ? null : tag,
+    )
+    update(eventStatsBundleRequested(filter))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterSig])
-
-  // Capture the latest response into the per-period cache (guarded so a stale
-  // response for a previous filter/period is ignored).
-  useEffect(() => {
-    const s = view?.stats
-    const f = inFlight.current
-    if (!s || !f || f.sig !== filterSig || f.period !== s.period) return
-    cache.current.set(`${filterSig}|${s.period}`, s)
-    inFlight.current = null
-    bump()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view?.stats, filterSig])
-
-  // Fetch the next missing period, one at a time (no concurrent races).
-  useEffect(() => {
-    if (!view || inFlight.current) return
-    const needed = [
-      summaryPeriod.kind.toLowerCase(),
-      answerPeriod.kind.toLowerCase(),
-      statePeriod.kind.toLowerCase(),
-    ]
-    for (const p of needed) {
-      if (cache.current.has(`${filterSig}|${p}`)) continue
-      const period = p === "today" ? statsPeriodToday() : p === "all" ? statsPeriodAll() : statsPeriodMonth()
-      const filter = new StatsFilterCtor(
-        deckId === NONE ? null : BigInt(deckId),
-        noteTypeId === NONE ? null : BigInt(noteTypeId),
-        tag === NONE ? null : tag,
-      )
-      inFlight.current = { sig: filterSig, period: p }
-      update(eventStatsRequested(period, filter))
-      return
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [Boolean(view), summaryPeriod.kind, answerPeriod.kind, statePeriod.kind, filterSig, tick])
+  }, [deckId, noteTypeId, tag])
 
   // Filter-less sections: fetch once on mount.
   useEffect(() => {
@@ -197,12 +159,13 @@ export function StatsScreen() {
   const extraError = view.stats_extra_error
   const canAnalytics = view.permissions.can_view_analytics
 
-  const periodKey = (p: StatsPeriod) => `${filterSig}|${p.kind.toLowerCase()}`
-  const summaryStats = cache.current.get(periodKey(summaryPeriod)) ?? null
-  const answerStats = cache.current.get(periodKey(answerPeriod)) ?? null
-  const stateStats = cache.current.get(periodKey(statePeriod)) ?? null
-  const cardCounts =
-    summaryStats?.card_counts ?? answerStats?.card_counts ?? stateStats?.card_counts ?? null
+  const periodKey = (p: StatsPeriod): "today" | "month" | "all" =>
+    p.kind.toLowerCase() as "today" | "month" | "all"
+  const bundle = view.stats_bundle ?? null
+  const summaryStats = bundle ? bundle[periodKey(summaryPeriod)] : null
+  const answerStats = bundle ? bundle[periodKey(answerPeriod)] : null
+  const stateStats = bundle ? bundle[periodKey(statePeriod)] : null
+  const cardCounts = bundle?.card_counts ?? null
 
   return (
     <div className="flex flex-col gap-4">
@@ -479,7 +442,7 @@ function PeriodToggle({ value, onChange }: { value: StatsPeriod; onChange: (p: S
 }
 
 function SummaryBoxes({ stats, total, period, onPeriod }: {
-  stats: StatsSummaryView | null
+  stats: StatsPeriodSummaryView | null
   total: number | null
   period: StatsPeriod
   onPeriod: (p: StatsPeriod) => void
