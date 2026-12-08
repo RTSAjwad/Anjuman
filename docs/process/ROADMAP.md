@@ -3196,6 +3196,33 @@ Fills the empty **Added** placeholder card.
 > **Deferred.** Deck/note-type/tag filtering on this card; "cards I created"
 > (requires a card/note author column — scope is accessible decks for now).
 
+#### US-10.17 — *Card retrievability* histogram (FSRS R per card)
+
+**As** a signed-in user,
+**I want** Anki's **Card retrievability** histogram — how many cards sit at each
+FSRS recall probability, plus my average and estimated total knowledge — **so
+that** I can see how well my learned cards are holding up right now.
+
+Carve-out: [`docs/client/CARVEOUT_RETRIEVABILITY.md`](../client/CARVEOUT_RETRIEVABILITY.md).
+Fills the empty **Card retrievability** placeholder. (Today needs no core work —
+shell composes it; Ease is out of scope, SM-2-only.)
+
+**Acceptance criteria**
+
+- [x] `GET /stats/retrievability` returns `RetrievabilityStats { retrievability,
+      average, sum_by_card, sum_by_note }` — per-card FSRS `R` computed in Rust
+      via `fsrs::current_retrievability` (memory-state cards only: `review`/
+      `relearning` with `stability > 0`), decay from the deck preset's
+      `fsrs_parameters` (default `0.1542`). Sparse ascending 1% bins; per-note
+      denominator counts unstudied cards as 0 (Anki). Empty → `[]/0/0/0`. *(core
+      `RetrievabilityRequested` → `view.retrievability_stats`.)*
+- [ ] Shell renders the 0–100% histogram (RdYlGn), the Average +
+      Estimated-total-knowledge footer, and the empty state.
+- [x] Each criterion has a `server/tests/` (or `shared` `CruxCore`) test named
+      after it.
+
+> **Out of scope.** Ease (SM-2-only); subject filter deferred.
+
 ### Definition of done (stage 10)
 
 - Every story: `cargo build` + `cargo test` green in the affected workspace; a

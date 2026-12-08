@@ -510,6 +510,33 @@ pub struct AddedStats {
 }
 
 // ---------------------------------------------------------------------------
+// Card retrievability (US-10.17)
+// ---------------------------------------------------------------------------
+
+/// One 1%-wide bucket of per-card FSRS retrievability. `percent` is the bin
+/// start (`floor(r*100)`, `0..=100`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RetrievabilityBin {
+    pub percent: i64,
+    pub count: i64,
+}
+
+/// Anki's "Card retrievability" histogram data. `retrievability` is a **sparse**
+/// ascending `Vec` of non-empty 1% bins; `average` is a percentage (`0..=100`);
+/// `sum_by_card` is `Σ r` over cards with a memory state; `sum_by_note` is
+/// `Σ per-note average r` (cards without a memory state count as `0` in the
+/// denominator, matching Anki).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RetrievabilityStats {
+    pub retrievability: Vec<RetrievabilityBin>,
+    pub average: f64,
+    pub sum_by_card: f64,
+    pub sum_by_note: f64,
+}
+
+// ---------------------------------------------------------------------------
 // Activity (US-10.5)
 // ---------------------------------------------------------------------------
 

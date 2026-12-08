@@ -90,6 +90,7 @@ v1 endpoints are either extended or superseded (see §6 decisions).
 | US-10.14 | `GET /stats/retention-table` (Anki true-retention table, Young/Mature/All) | ✅ core+server |
 | US-10.15 | `GET /stats/future-due` (per-day due map + backlog + daily load) | ✅ core+server |
 | US-10.16 | `GET /stats/added` (per-day card-additions map) | ✅ core+server |
+| US-10.17 | `GET /stats/retrievability` (per-card FSRS R histogram) | ✅ core+server |
 
 Shell rendering for all of the above is consolidated in
 [`docs/client/CARVEOUT_STATS.md`](../client/CARVEOUT_STATS.md) and
@@ -220,6 +221,14 @@ Time) and, for some boxes, **chart mode**. Both are reproduced.
 |---|---|---|
 | Cards added per day (sparse day→count map) | ✅ | `GET /stats/added` — `cards.created_at` by relative local study day, scoped to accessible decks (owner/collaborator/class-member); `day_start_hour` + tz (US-10.16). Shell bins client-side. |
 | Cards added by author | ⚪ | no card/note author column — scope is accessible decks |
+
+### 4.9 Card retrievability
+
+| Metric | Status | Notes |
+|---|---|---|
+| Per-card FSRS retrievability histogram (0–100%) | ✅ | `GET /stats/retrievability` — `fsrs::current_retrievability` per memory-state card with the preset's decay; sparse 1% bins (US-10.17). Shell bins to ~20 bars. |
+| Average retrievability + estimated total knowledge | ✅ | `average`; `sum_by_card`/`sum_by_note` (cards in accessible decks; unstudied count as 0 in the note denominator, matching Anki) |
+| Ease factor | ⚪ | **SM-2 only** — not applicable (FSRS) |
 
 ### 4.7 Forecast / future due
 

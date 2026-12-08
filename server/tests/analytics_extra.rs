@@ -1024,3 +1024,141 @@ async fn added_groups_days_and_scopes_to_accessible_decks() {
         .collect();
     assert_eq!(offsets, vec![-3, -1, 0], "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// Anki "Card retrievability" histogram (US-10.17)
+// ---------------------------------------------------------------------------
+
+async fn set_memory_state(
+    app: &common::TestApp,
+    student_id: i64,
+    card_id: i64,
+    state: &str,
+    stability: f64,
+    difficulty: f64,
+    last_reviewed_at: Option<chrono::DateTime<Utc>>,
+) {
+    sqlx::query(
+        "UPDATE student_card_states SET state = $3::text::card_state, stability = $4, difficulty = $5, last_reviewed_at = $6 \
+         WHERE student_id = $1 AND card_id = $2",
+    )
+    .bind(student_id)
+    .bind(card_id)
+    .bind(state)
+    .bind(stability)
+    .bind(difficulty)
+    .bind(last_reviewed_at)
+    .execute(&app.db)
+    .await
+    .expect("set memory state");
+}
+
+fn ret_bin_count(body: &Value, percent: i64) -> i64 {
+    body["retrievability"]
+        .as_array()
+        .expect("retrievability")
+        .iter()
+        .find(|b| b["percent"].as_i64() == Some(percent))
+        .and_then(|b| b["count"].as_i64())
+        .unwrap_or(0)
+}
+
+/// FSRS R via the engine: known stability/elapsed → expected bins, excludes
+/// non-memory cards, and average/sum math (note denominator counts every card).
+#[tokio::test]
+async fn retrievability_histogram_and_sums() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let now = Utc::now();
+
+    // Note A: one review card (memory state) + one new card (no memory state).
+    let a_card = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let (deck_a, note_type_a, note_a) = card_context(&app, a_card).await;
+    // A note may have at most one card per template, so add a second template to
+    // the note type and create the second (new/studied=0) card with it.
+    let template_a: i64 = sqlx::query_scalar(
+        "INSERT INTO note_type_templates (note_type_id, ord, name, front_pattern, back_pattern) \
+         SELECT $1, COALESCE(MAX(ord), 0) + 1, 'Card 2', '{{Front}}', '{{Back}}' FROM note_type_templates WHERE note_type_id = $1 \
+         RETURNING id",
+    )
+    .bind(note_type_a)
+    .fetch_one(&app.db)
+    .await
+    .expect("second template");
+    let b_card: i64 = sqlx::query_scalar(
+        "INSERT INTO cards (note_id, deck_id, template_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(note_a)
+    .bind(deck_a)
+    .bind(template_a)
+    .fetch_one(&app.db)
+    .await
+    .expect("second card");
+    sqlx::query(
+        "INSERT INTO student_card_states (student_id, card_id, state, stability, difficulty, reps, lapses) \
+         VALUES ($1, $2, 'new', 0.0, 0.0, 0, 0)",
+    )
+    .bind(uid)
+    .bind(b_card)
+    .execute(&app.db)
+    .await
+    .expect("new state");
+
+    // Note C: a single review card.
+    let c_card = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+
+    // stability 10, elapsed 20d → R ≈ 0.846 (bin 84); elapsed 5d → R ≈ 0.940 (bin 94).
+    set_memory_state(
+        &app,
+        uid,
+        a_card,
+        "review",
+        10.0,
+        5.0,
+        Some(now - chrono::Duration::days(20)),
+    )
+    .await;
+    set_memory_state(
+        &app,
+        uid,
+        c_card,
+        "review",
+        10.0,
+        5.0,
+        Some(now - chrono::Duration::days(5)),
+    )
+    .await;
+
+    let (status, body) = get(&app, "/stats/retrievability", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(ret_bin_count(&body, 84), 1, "{body}");
+    assert_eq!(ret_bin_count(&body, 94), 1, "{body}");
+
+    let average = body["average"].as_f64().unwrap();
+    let sum_by_card = body["sum_by_card"].as_f64().unwrap();
+    let sum_by_note = body["sum_by_note"].as_f64().unwrap();
+
+    // sum_by_card ≈ 0.846 + 0.940 = 1.786; average ≈ 89.3.
+    assert!((sum_by_card - 1.786).abs() < 0.02, "{body}");
+    assert!((average - 89.3).abs() < 1.0, "{body}");
+    // note A avg = R_a / 2 (the new card adds 0 but +1 to denominator);
+    // note C avg = R_c → sum_by_note ≈ 0.423 + 0.940 = 1.363.
+    assert!((sum_by_note - 1.363).abs() < 0.03, "{body}");
+}
+
+/// No cards → empty histogram and zeroed sums.
+#[tokio::test]
+async fn retrievability_empty() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (_uid, token) = create_user(&app, UserRole::Student).await;
+
+    let (status, body) = get(&app, "/stats/retrievability", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["retrievability"].as_array().unwrap().len(), 0, "{body}");
+    assert_eq!(body["average"].as_f64(), Some(0.0), "{body}");
+    assert_eq!(body["sum_by_card"].as_f64(), Some(0.0), "{body}");
+    assert_eq!(body["sum_by_note"].as_f64(), Some(0.0), "{body}");
+}

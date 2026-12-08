@@ -19,14 +19,15 @@ use axum::{
 use chrono::{Datelike, Duration, Utc};
 use chrono_tz::Tz;
 use sqlx::FromRow;
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use anjuman_contracts::analytics::{
     ActivityStats, AddedDay, AddedStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats,
     CardStateCounts, DayCount, ExportResponse, FutureDueDay, FutureDueStats, HourBucket, HourCount,
-    HourlyStats, IntervalStats, RetentionPoint, RetentionRow, RetentionStats, RetentionTable,
-    ReviewCountDay, ReviewCounts, StatBucket, StatsBundle, StatsPeriod, StatsPeriodSummary,
-    StatsSummary, StateReviewCounts, TrendPoint,
+    HourlyStats, IntervalStats, RetrievabilityBin, RetrievabilityStats, RetentionPoint, RetentionRow,
+    RetentionStats, RetentionTable, ReviewCountDay, ReviewCounts, StatBucket, StatsBundle,
+    StatsPeriod, StatsPeriodSummary, StatsSummary, StateReviewCounts, TrendPoint,
 };
 
 use crate::{auth::AuthUser, state::AppState};
@@ -834,6 +835,142 @@ pub async fn added(
         .collect();
 
     Ok(Json(AddedStats { days }))
+}
+
+// ---------------------------------------------------------------------------
+// Card retrievability (US-10.17)
+// ---------------------------------------------------------------------------
+
+/// One card's scheduling data + its deck's FSRS weights, for the
+/// retrievability histogram.
+#[derive(FromRow)]
+struct RetrievabilityRow {
+    note_id: i64,
+    deck_id: i64,
+    state: Option<String>,
+    stability: Option<f64>,
+    difficulty: Option<f64>,
+    last_reviewed_at: Option<chrono::DateTime<Utc>>,
+    fsrs_parameters: serde_json::Value,
+}
+
+/// `GET /stats/retrievability` — Anki's "Card retrievability" histogram: for
+/// every card in decks the caller can study, compute its current FSRS
+/// retrievability with the preset's weights (falling back to the engine
+/// default). `r` is computed in Rust via `fsrs::current_retrievability` (not
+/// SQL). Cards without a memory state (`review`/`relearning` with stability >
+/// 0) contribute `0` but still count toward their note's denominator, matching
+/// Anki.
+pub async fn retrievability(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<RetrievabilityStats>, (StatusCode, &'static str)> {
+    let rows: Vec<RetrievabilityRow> = sqlx::query_as(
+        "WITH accessible_decks AS ( \
+            SELECT d.id FROM decks d \
+            WHERE d.school_id = $2 \
+              AND ( \
+                d.created_by = $1 \
+                OR EXISTS (SELECT 1 FROM deck_collaborators dc \
+                           WHERE dc.deck_id = d.id AND dc.user_id = $1) \
+                OR EXISTS (SELECT 1 FROM deck_classes dcl \
+                           JOIN class_members cm ON cm.class_id = dcl.class_id \
+                           WHERE dcl.deck_id = d.id AND cm.user_id = $1) \
+              ) \
+         ) \
+         SELECT c.note_id, c.deck_id, \
+                scs.state::text AS state, scs.stability, scs.difficulty, scs.last_reviewed_at, \
+                COALESCE(o.fsrs_parameters, '[]'::jsonb) AS fsrs_parameters \
+         FROM cards c \
+         JOIN accessible_decks a ON a.id = c.deck_id \
+         LEFT JOIN decks d ON d.id = c.deck_id \
+         LEFT JOIN deck_options o ON o.id = COALESCE(d.options_id, 0) \
+         LEFT JOIN student_card_states scs ON scs.card_id = c.id AND scs.student_id = $1",
+    )
+    .bind(claims.sub)
+    .bind(claims.school_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    let now = Utc::now();
+    let mut histogram = [0i64; 101];
+    let mut sum_by_card = 0.0f64;
+    let mut count = 0i64;
+    // note_id -> (Σ r, card count); cards without a memory state add 0 to the
+    // sum but still increment the count.
+    let mut note_totals: HashMap<i64, (f64, i64)> = HashMap::new();
+    // deck_id -> positive decay constant (cached per deck's preset).
+    let mut decay_cache: HashMap<i64, f32> = HashMap::new();
+
+    for row in rows {
+        let note = note_totals.entry(row.note_id).or_insert((0.0, 0));
+        note.1 += 1;
+
+        let has_memory = matches!(row.state.as_deref(), Some("review") | Some("relearning"))
+            && row.stability.map_or(false, |s| s > 0.0);
+        if !has_memory {
+            continue;
+        }
+
+        let stability = row.stability.unwrap_or(0.0) as f32;
+        let difficulty = row.difficulty.unwrap_or(0.0) as f32;
+        let decay = *decay_cache.entry(row.deck_id).or_insert_with(|| {
+            let params: Vec<f32> =
+                serde_json::from_value(row.fsrs_parameters.clone()).unwrap_or_default();
+            let filled = fsrs::check_and_fill_parameters(&params)
+                .unwrap_or_else(|_| fsrs::DEFAULT_PARAMETERS.to_vec());
+            filled
+                .get(20)
+                .copied()
+                .unwrap_or(fsrs::FSRS6_DEFAULT_DECAY)
+        });
+        let elapsed_days = match row.last_reviewed_at {
+            Some(lr) => ((now - lr).num_seconds().max(0) as f64 / 86400.0) as f32,
+            None => 0.0,
+        };
+
+        let r = fsrs::current_retrievability(
+            fsrs::MemoryState {
+                stability,
+                difficulty,
+            },
+            elapsed_days,
+            decay,
+        )
+        .clamp(0.0, 1.0);
+
+        let percent = ((r * 100.0).floor() as i64).clamp(0, 100);
+        histogram[percent as usize] += 1;
+        sum_by_card += r as f64;
+        count += 1;
+        note.0 += r as f64;
+    }
+
+    let retrievability: Vec<RetrievabilityBin> = (0..=100)
+        .filter(|p| histogram[*p] > 0)
+        .map(|p| RetrievabilityBin {
+            percent: p as i64,
+            count: histogram[p],
+        })
+        .collect();
+
+    let average = if count > 0 {
+        sum_by_card * 100.0 / count as f64
+    } else {
+        0.0
+    };
+    let sum_by_note = note_totals
+        .values()
+        .map(|(sum, n)| if *n > 0 { sum / *n as f64 } else { 0.0 })
+        .sum();
+
+    Ok(Json(RetrievabilityStats {
+        retrievability,
+        average,
+        sum_by_card,
+        sum_by_note,
+    }))
 }
 
 // ---------------------------------------------------------------------------

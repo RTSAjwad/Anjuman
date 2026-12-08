@@ -21,9 +21,10 @@ use anjuman_contracts::analytics::{
     AttentionStudent, Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts,
     ClassAnalytics, ClassCard, DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard,
     ExportResponse, FutureDueDay, FutureDueStats, HourBucket, HourCount, HourlyStats, IntervalStats,
-    RetentionPoint, RetentionRow, RetentionStats, RetentionTable, ReviewCountDay, ReviewCounts,
-    StatBucket, StateReviewCounts, StatsBundle, StatsPeriod, StatsPeriodSummary, StatsSummary,
-    StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
+    RetentionPoint, RetentionRow, RetentionStats, RetentionTable, RetrievabilityBin,
+    RetrievabilityStats, ReviewCountDay, ReviewCounts, StatBucket, StateReviewCounts, StatsBundle,
+    StatsPeriod, StatsPeriodSummary, StatsSummary, StudentDetail, StudentStats,
+    StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, UserResponse};
 use anjuman_contracts::cards::{
@@ -160,6 +161,7 @@ impl Modify for SecurityAddon {
         stats_retention_table,
         stats_future_due,
         stats_added,
+        stats_retrievability,
         stats_activity,
         stats_export,
         card_difficulty,
@@ -215,6 +217,8 @@ impl Modify for SecurityAddon {
             FutureDueDay,
             AddedStats,
             AddedDay,
+            RetrievabilityStats,
+            RetrievabilityBin,
             RetentionPoint,
             ActivityStats,
             HourCount,
@@ -1386,6 +1390,18 @@ fn stats_future_due() {}
     )
 )]
 fn stats_added() {}
+
+#[utoipa::path(
+    get,
+    path = "/stats/retrievability",
+    tag = "analytics",
+    operation_id = "statsRetrievability",
+    security(("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "Anki card-retrievability histogram + average/knowledge sums", body = RetrievabilityStats)
+    )
+)]
+fn stats_retrievability() {}
 
 #[utoipa::path(
     get,

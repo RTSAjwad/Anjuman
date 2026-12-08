@@ -21,9 +21,9 @@ use anjuman_contracts::analytics::{
     AttentionStudent, Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts,
     ClassAnalytics, ClassCard, DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard,
     ExportResponse, FutureDueDay, FutureDueStats, HourBucket, HourCount, HourlyStats, IntervalStats,
-    RetentionPoint, RetentionRow, RetentionStats, RetentionTable, ReviewCountDay, ReviewCounts,
-    StatBucket, StateReviewCounts, StatsBundle, StatsPeriodSummary, StatsSummary, StudentDetail,
-    StudentStats, StudentStatsWithEmail, TrendPoint,
+    RetentionPoint, RetentionRow, RetentionStats, RetentionTable, RetrievabilityBin,
+    RetrievabilityStats, ReviewCountDay, ReviewCounts, StatBucket, StateReviewCounts, StatsBundle,
+    StatsPeriodSummary, StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
@@ -279,6 +279,8 @@ pub struct Model {
     pub future_due_stats: Option<FutureDueStats>,
     /// Anki's "Added" graph data (from `GET /stats/added`).
     pub added_stats: Option<AddedStats>,
+    /// Anki's "Card retrievability" histogram (from `GET /stats/retrievability`).
+    pub retrievability_stats: Option<RetrievabilityStats>,
     /// The caller's activity stats (from `GET /stats/activity`).
     pub activity: Option<ActivityStats>,
     /// The last CSV export payload (from `GET /stats/export`).
@@ -740,6 +742,8 @@ pub enum Event {
     FutureDueRequested,
     /// Fetch Anki's "Added" graph (`GET /stats/added`).
     AddedRequested,
+    /// Fetch Anki's "Card retrievability" histogram (`GET /stats/retrievability`).
+    RetrievabilityRequested,
     /// Fetch the caller's activity stats (`GET /stats/activity`).
     ActivityRequested,
     /// Fetch a CSV export of the caller's daily review series (`GET /stats/export`).
@@ -1026,6 +1030,12 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    RetrievabilityResult(
+        #[facet(opaque)] crux_http::Result<crux_http::Response<RetrievabilityStats>>,
+    ),
+
+    #[serde(skip)]
+    #[facet(skip)]
     ActivityResult(#[facet(opaque)] crux_http::Result<crux_http::Response<ActivityStats>>),
 
     #[serde(skip)]
@@ -1276,6 +1286,8 @@ pub struct ViewModel {
     pub future_due_stats: Option<FutureDueStatsView>,
     /// Anki's "Added" graph data, if loaded.
     pub added_stats: Option<AddedStatsView>,
+    /// Anki's "Card retrievability" histogram, if loaded.
+    pub retrievability_stats: Option<RetrievabilityStatsView>,
     /// The caller's activity stats, if loaded.
     pub activity: Option<ActivityStatsView>,
     /// The last CSV export payload, if loaded.
@@ -2677,6 +2689,46 @@ impl From<&AddedStats> for AddedStatsView {
     }
 }
 
+/// One 1%-retrievability bin (Facet mirror of `RetrievabilityBin`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct RetrievabilityBinView {
+    pub percent: i64,
+    pub count: i64,
+}
+
+impl From<&RetrievabilityBin> for RetrievabilityBinView {
+    fn from(b: &RetrievabilityBin) -> Self {
+        RetrievabilityBinView {
+            percent: b.percent,
+            count: b.count,
+        }
+    }
+}
+
+/// Anki's "Card retrievability" histogram (Facet mirror of `RetrievabilityStats`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct RetrievabilityStatsView {
+    pub retrievability: Vec<RetrievabilityBinView>,
+    pub average: f64,
+    pub sum_by_card: f64,
+    pub sum_by_note: f64,
+}
+
+impl From<&RetrievabilityStats> for RetrievabilityStatsView {
+    fn from(s: &RetrievabilityStats) -> Self {
+        RetrievabilityStatsView {
+            retrievability: s
+                .retrievability
+                .iter()
+                .map(RetrievabilityBinView::from)
+                .collect(),
+            average: s.average,
+            sum_by_card: s.sum_by_card,
+            sum_by_note: s.sum_by_note,
+        }
+    }
+}
+
 /// Reviews in a local hour (Facet mirror of `HourCount`, US-10.5).
 #[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
 pub struct HourCountView {
@@ -3418,6 +3470,7 @@ impl crux_core::App for Anjuman {
                 model.retention_table = None;
                 model.future_due_stats = None;
                 model.added_stats = None;
+                model.retrievability_stats = None;
                 model.activity = None;
                 model.export_data = None;
                 model.card_difficulty = None;
@@ -4664,6 +4717,31 @@ impl crux_core::App for Anjuman {
             }
 
             Event::AddedResult(Err(e)) => {
+                model.stats_extra_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::RetrievabilityRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_extra_error = None;
+                Http::get(format!("{API_URL}/stats/retrievability"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::RetrievabilityResult)
+            }
+
+            Event::RetrievabilityResult(Ok(mut response)) => {
+                model.retrievability_stats =
+                    Some(response.take_body().expect("retrievability has a body"));
+                model.stats_extra_error = None;
+                render::render()
+            }
+
+            Event::RetrievabilityResult(Err(e)) => {
                 model.stats_extra_error = Some(e.to_string());
                 render::render()
             }
@@ -6161,6 +6239,10 @@ impl crux_core::App for Anjuman {
                 retention_table: model.retention_table.as_ref().map(RetentionTableView::from),
                 future_due_stats: model.future_due_stats.as_ref().map(FutureDueStatsView::from),
                 added_stats: model.added_stats.as_ref().map(AddedStatsView::from),
+                retrievability_stats: model
+                    .retrievability_stats
+                    .as_ref()
+                    .map(RetrievabilityStatsView::from),
                 activity: model.activity.as_ref().map(ActivityStatsView::from),
                 export_data: model.export_data.as_ref().map(ExportView::from),
                 card_difficulty: model.card_difficulty.as_ref().map(CardDifficultyReportView::from),
@@ -6234,6 +6316,7 @@ impl crux_core::App for Anjuman {
                 retention_table: None,
                 future_due_stats: None,
                 added_stats: None,
+                retrievability_stats: None,
                 activity: None,
                 export_data: None,
                 card_difficulty: None,
@@ -11103,6 +11186,53 @@ mod tests {
         assert_eq!(a.days[0].day_offset, -10);
         assert_eq!(a.days[1].count, 5);
         assert_eq!(a.days[2].day_offset, 0);
+    }
+
+    fn retrievability_stats() -> RetrievabilityStats {
+        RetrievabilityStats {
+            retrievability: vec![
+                RetrievabilityBin {
+                    percent: 84,
+                    count: 1,
+                },
+                RetrievabilityBin {
+                    percent: 94,
+                    count: 2,
+                },
+            ],
+            average: 89.5,
+            sum_by_card: 1.79,
+            sum_by_note: 1.36,
+        }
+    }
+
+    /// `RetrievabilityRequested` emits `GET /stats/retrievability`.
+    #[test]
+    fn retrievability_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::RetrievabilityRequested, &mut model);
+        match effects.as_slice() {
+            [Effect::Http(req)] => assert_eq!(
+                req.operation.url.as_str(),
+                "http://127.0.0.1:3000/stats/retrievability"
+            ),
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `RetrievabilityResult(Ok)` populates `view.retrievability_stats`.
+    #[test]
+    fn retrievability_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(retrievability_stats()).build();
+        let _ = update(Event::RetrievabilityResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let r = vm.retrievability_stats.expect("retrievability_stats");
+        assert_eq!(r.retrievability.len(), 2);
+        assert_eq!(r.retrievability[0].percent, 84);
+        assert_eq!(r.retrievability[1].count, 2);
+        assert!((r.average - 89.5).abs() < 1e-9);
+        assert!((r.sum_by_note - 1.36).abs() < 1e-9);
     }
 
     // --------------------------------------------------------------------
