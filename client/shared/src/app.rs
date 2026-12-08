@@ -42,6 +42,7 @@ use anjuman_contracts::note_types::{CreateTemplate, ReorderTemplates, UpdateNote
 use anjuman_contracts::notes::{
     CreateNote, ListNotesQuery, NoteBrowserPage, NoteResponse, UpdateNote,
 };
+use anjuman_contracts::preferences::{UpdatePreferences, UserPreferences};
 use anjuman_contracts::reviews::{FlagResponse, ReviewResponse, SetFlag, SubmitReview};
 use anjuman_contracts::MessageResponse;
 use anjuman_contracts::study::{StudyAdvance, StudyAdvanceBody, StudyCard, StudyCounts};
@@ -264,6 +265,10 @@ pub struct Model {
     pub card_difficulty: Option<CardDifficultyReport>,
     /// A human-readable error from the last retention/activity/export/card request.
     pub stats_extra_error: Option<String>,
+    /// The caller's server-side preferences (from `GET /preferences`), if loaded.
+    pub preferences: Option<UserPreferences>,
+    /// A human-readable error from the last preferences request, if any.
+    pub preferences_error: Option<String>,
     /// The notes browser result set (from `GET /notes`).
     pub notes: Vec<NoteResponse>,
     /// Notes page info (page/per-page/total).
@@ -700,6 +705,19 @@ pub enum Event {
         deck_id: i64,
     },
 
+    // --- Preferences (US-4.19) ---
+
+    /// Fetch the caller's server-side preferences (`GET /preferences`).
+    PreferencesRequested,
+    /// Save (partially update) the caller's server-side preferences
+    /// (`PATCH /preferences`). `None` fields are left unchanged.
+    PreferencesSave {
+        learn_ahead_minutes: Option<i64>,
+        day_start_hour: Option<i64>,
+        timezone: Option<String>,
+        timebox_time_limit: Option<i64>,
+    },
+
     // --- Core-local completion events (never cross the FFI boundary) ---
 
     #[serde(skip)]
@@ -942,6 +960,14 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    PreferencesResult(#[facet(opaque)] crux_http::Result<crux_http::Response<UserPreferences>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
+    PreferencesSaved(#[facet(opaque)] crux_http::Result<crux_http::Response<UserPreferences>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
     NotesResult(#[facet(opaque)] crux_http::Result<crux_http::Response<NoteBrowserPage>>),
 
     #[serde(skip)]
@@ -1164,6 +1190,10 @@ pub struct ViewModel {
     pub card_difficulty: Option<CardDifficultyReportView>,
     /// A human-readable error from the last retention/activity/export/card request.
     pub stats_extra_error: Option<String>,
+    /// The caller's server-side preferences, if loaded.
+    pub preferences: Option<PreferencesView>,
+    /// A human-readable error from the last preferences request, if any.
+    pub preferences_error: Option<String>,
     /// The notes browser results to render (US-4.13).
     pub notes: Vec<NoteView>,
     /// Notes page info.
@@ -2386,6 +2416,27 @@ impl From<&ExportResponse> for ExportView {
     }
 }
 
+/// The caller's server-side preferences (Facet mirror of `UserPreferences`,
+/// US-4.19). All fields are plain scalars/strings.
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct PreferencesView {
+    pub learn_ahead_minutes: i64,
+    pub day_start_hour: i64,
+    pub timezone: String,
+    pub timebox_time_limit: i64,
+}
+
+impl From<&UserPreferences> for PreferencesView {
+    fn from(p: &UserPreferences) -> Self {
+        PreferencesView {
+            learn_ahead_minutes: p.learn_ahead_minutes,
+            day_start_hour: p.day_start_hour,
+            timezone: p.timezone.clone(),
+            timebox_time_limit: p.timebox_time_limit,
+        }
+    }
+}
+
 /// Build the nested deck tree from the flat `GET /decks` response.
 ///
 /// Children are attached to their parent by `parent_id` (decks whose
@@ -2993,6 +3044,8 @@ impl crux_core::App for Anjuman {
                 model.export_data = None;
                 model.card_difficulty = None;
                 model.stats_extra_error = None;
+                model.preferences = None;
+                model.preferences_error = None;
                 model.route = CurrentRoute::DeckList;
                 let clear = crux_kv::KeyValue::delete(TOKEN_KEY).then_send(Event::TokenDeleted);
                 render::render().and(clear)
@@ -4101,6 +4154,68 @@ impl crux_core::App for Anjuman {
 
             Event::CardDifficultyResult(Err(e)) => {
                 model.stats_extra_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::PreferencesRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.preferences_error = None;
+                Http::get(format!("{API_URL}/preferences"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::PreferencesResult)
+            }
+
+            Event::PreferencesResult(Ok(mut response)) => {
+                model.preferences = Some(response.take_body().expect("preferences has a body"));
+                model.preferences_error = None;
+                render::render()
+            }
+
+            Event::PreferencesResult(Err(e)) => {
+                model.preferences_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::PreferencesSave {
+                learn_ahead_minutes,
+                day_start_hour,
+                timezone,
+                timebox_time_limit,
+            } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.preferences_error = None;
+                let body = UpdatePreferences {
+                    learn_ahead_minutes,
+                    day_start_hour,
+                    timezone,
+                    timebox_time_limit,
+                };
+                Http::patch(format!("{API_URL}/preferences"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body_json(&body)
+                    .expect("serialize preferences")
+                    .expect_json()
+                    .build()
+                    .then_send(Event::PreferencesSaved)
+            }
+
+            Event::PreferencesSaved(Ok(mut response)) => {
+                // Echo the saved state back so the form reflects the server truth.
+                model.preferences = Some(response.take_body().expect("preferences has a body"));
+                model.preferences_error = None;
+                render::render()
+            }
+
+            Event::PreferencesSaved(Err(e)) => {
+                model.preferences_error = Some(e.to_string());
                 render::render()
             }
 
@@ -5453,6 +5568,8 @@ impl crux_core::App for Anjuman {
                 export_data: model.export_data.as_ref().map(ExportView::from),
                 card_difficulty: model.card_difficulty.as_ref().map(CardDifficultyReportView::from),
                 stats_extra_error: model.stats_extra_error.clone(),
+                preferences: model.preferences.as_ref().map(PreferencesView::from),
+                preferences_error: model.preferences_error.clone(),
                 notes: model.notes.iter().map(NoteView::from).collect(),
                 notes_page: model.notes_page,
                 notes_per_page: model.notes_per_page,
@@ -5517,6 +5634,8 @@ impl crux_core::App for Anjuman {
                 export_data: None,
                 card_difficulty: None,
                 stats_extra_error: None,
+                preferences: None,
+                preferences_error: None,
                 notes: Vec::new(),
                 notes_page: 1,
                 notes_per_page: 50,
@@ -10076,6 +10195,108 @@ mod tests {
         let e = vm.export_data.expect("export");
         assert_eq!(e.filename, "a.csv");
         assert!(e.csv.contains("2026-12-07,10"));
+    }
+
+    // --------------------------------------------------------------------
+    // US-4.19 — preferences
+    // --------------------------------------------------------------------
+
+    fn user_preferences() -> UserPreferences {
+        UserPreferences {
+            learn_ahead_minutes: 20,
+            day_start_hour: 4,
+            timezone: "Europe/London".to_string(),
+            timebox_time_limit: 30,
+        }
+    }
+
+    #[test]
+    fn preferences_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::PreferencesRequested, &mut model);
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "GET");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/preferences"
+                );
+                assert!(req
+                    .operation
+                    .headers
+                    .iter()
+                    .any(|h| h.name.eq_ignore_ascii_case("authorization")));
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preferences_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(user_preferences()).build();
+        let _ = update(Event::PreferencesResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let p = vm.preferences.expect("preferences");
+        assert_eq!(p.learn_ahead_minutes, 20);
+        assert_eq!(p.day_start_hour, 4);
+        assert_eq!(p.timezone, "Europe/London");
+        assert_eq!(p.timebox_time_limit, 30);
+    }
+
+    #[test]
+    fn preferences_save_emits_patch_with_body() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::PreferencesSave {
+                learn_ahead_minutes: Some(30),
+                day_start_hour: Some(3),
+                timezone: Some("UTC".to_string()),
+                timebox_time_limit: None,
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "PATCH");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/preferences"
+                );
+                let body: UpdatePreferences =
+                    serde_json::from_slice(&req.operation.body).expect("body is JSON");
+                assert_eq!(body.learn_ahead_minutes, Some(30));
+                assert_eq!(body.day_start_hour, Some(3));
+                assert_eq!(body.timezone.as_deref(), Some("UTC"));
+                assert_eq!(body.timebox_time_limit, None);
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preferences_saved_updates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok()
+            .body(UserPreferences {
+                learn_ahead_minutes: 40,
+                day_start_hour: 5,
+                timezone: "UTC".to_string(),
+                timebox_time_limit: 0,
+            })
+            .build();
+        let _ = update(Event::PreferencesSaved(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        assert_eq!(vm.preferences.expect("preferences").learn_ahead_minutes, 40);
+    }
+
+    #[test]
+    fn preferences_error_surfaces() {
+        let mut model = authenticated_model();
+        let err = crux_http::testing::rejection::<UserPreferences>(400, "bad").unwrap_err();
+        let _ = update(Event::PreferencesResult(Err(err)), &mut model);
+        let vm = Anjuman.view(&model);
+        assert!(vm.preferences_error.is_some());
     }
 
     // --------------------------------------------------------------------

@@ -25,7 +25,7 @@ pub struct UserPreferences {
 
 /// Request body for `PATCH /preferences`. Fields are optional; omitted fields
 /// are left unchanged.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UpdatePreferences {
     /// "Learn ahead limit" — minutes (0–100).
