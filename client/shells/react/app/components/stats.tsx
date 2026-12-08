@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, useState } from "react"
 import type {
-  ActivityStatsView,
   AnswerButtonsStatsView,
   CardDifficultyReportView,
   CardStateCountsView,
   DeckSummary,
+  HourlyStatsView,
   IntervalStatsView,
   RetentionStatsView,
   ReviewCountsView,
@@ -18,9 +18,9 @@ import {
   eventStatsBundleRequested,
   eventAnswerButtonsRequested,
   eventReviewCountsRequested,
+  eventHoursRequested,
   eventIntervalsRequested,
   eventRetentionRequested,
-  eventActivityRequested,
   eventExportRequested,
   eventCardDifficultyRequested,
   eventNoteTypesRequested,
@@ -59,7 +59,7 @@ import {
   SelectValue,
 } from "~/components/ui/select"
 import { cn } from "~/lib/utils"
-import { Area, Bar, BarChart, CartesianGrid, ComposedChart, Pie, PieChart, XAxis, YAxis } from "recharts"
+import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, Pie, PieChart, XAxis, YAxis } from "recharts"
 import {
   ChartContainer,
   ChartTooltip,
@@ -96,6 +96,7 @@ export function StatsScreen() {
   const [answerPeriod, setAnswerPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
   const [reviewRange, setReviewRange] = useState<StatsPeriod>(() => statsPeriodMonth())
   const [reviewMode, setReviewMode] = useState<"reviews" | "time">("reviews")
+  const [hourPeriod, setHourPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
   const [deckId, setDeckId] = useState(NONE)
   const [noteTypeId, setNoteTypeId] = useState(NONE)
   const [tag, setTag] = useState(NONE)
@@ -107,7 +108,7 @@ export function StatsScreen() {
 
   const intervalStats = view?.interval_stats ?? null
   const retention = view?.retention_stats ?? null
-  const activity = view?.activity ?? null
+  const hoursStats = view?.hours_stats ?? null
   const exportData = view?.export_data ?? null
   const cardDifficulty = view?.card_difficulty ?? null
 
@@ -144,11 +145,17 @@ export function StatsScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reviewRange.kind])
 
+  // Hourly breakdown: 1M/3M/1Y, one fetch per range (no filter).
+  useEffect(() => {
+    if (!view) return
+    update(eventHoursRequested(hourPeriod))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hourPeriod.kind])
+
   // Filter-less sections: fetch once on mount.
   useEffect(() => {
     update(eventIntervalsRequested())
     update(eventRetentionRequested())
-    update(eventActivityRequested())
     // Populate the filter pickers (note types / tags) — otherwise empty when
     // Stats is opened from the deck list without visiting those screens.
     update(eventNoteTypesRequested())
@@ -299,7 +306,7 @@ export function StatsScreen() {
         {retention ? <RetentionSection stats={retention} /> : null}
       </div>
 
-      {activity ? <ActivitySection stats={activity} /> : null}
+      <HourlyCard stats={hoursStats} period={hourPeriod} onPeriod={setHourPeriod} />
 
       {canAnalytics ? (
         <Card>
@@ -887,41 +894,112 @@ function RetentionSection({ stats }: { stats: RetentionStatsView }) {
   )
 }
 
-function ActivitySection({ stats }: { stats: ActivityStatsView }) {
-  const byHour = Array.from({ length: 24 }, (_, h) => {
-    const hit = stats.hourly.find((x) => Number(x.hour) === h)
-    return { label: String(h), count: hit ? Number(hit.count) : 0 }
-  })
+const hourConfig = {
+  total: { label: "Reviews", color: "var(--primary)" },
+  hourcorrect: { label: "Correct", color: "var(--state-young)" },
+} satisfies ChartConfig
+
+// Anki's "Hourly breakdown": 24 local-clock-hour bars (left axis = reviews,
+// coloured by count with a sequential blue scale) plus a right-axis area of the
+// percentage of correct answers (rating > 1). No client-side hour offsetting —
+// the server already buckets by the user's local clock.
+function blueForCount(count: number, max: number): string {
+  const t = max > 0 ? Math.min(1, count / max) : 0
+  // Light near-white for few reviews, darker blue for many (≈ d3 interpolateBlues).
+  const lightness = 92 - t * 57
+  return `hsl(214 85% ${lightness}%)`
+}
+
+function HourTooltip({ active, payload }: { active?: boolean; payload?: any[] }) {
+  if (!active || !payload || payload.length === 0) return null
+  const row = payload[0].payload as { hour: number; total: number; correct: number }
+  const pct = row.total > 0 ? (row.correct / row.total) * 100 : 0
   return (
-    <Card>
+    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs shadow-md">
+      <div className="mb-1 font-medium">
+        {row.hour}:00–{row.hour + 1}:00
+      </div>
+      <div>{row.total} reviews</div>
+      <div className="text-muted-foreground">
+        {pct.toFixed(1)}% correct ({row.correct} reviews)
+      </div>
+    </div>
+  )
+}
+
+function HourlyCard({ stats, period, onPeriod }: {
+  stats: HourlyStatsView | null
+  period: StatsPeriod
+  onPeriod: (p: StatsPeriod) => void
+}) {
+  const data = (stats?.hours ?? []).map((h) => {
+    const total = Number(h.total)
+    const correct = Number(h.correct)
+    const hour = Number(h.hour)
+    return {
+      hour,
+      label: `${hour}:00`,
+      total,
+      correct,
+      correctRatio: total > 0 ? correct / total : null,
+    }
+  })
+  const maxTotal = Math.max(1, ...data.map((d) => d.total))
+  const hasData = data.some((d) => d.total > 0)
+
+  return (
+    <Card size="sm">
       <CardHeader>
-        <CardTitle>Activity</CardTitle>
-        <CardDescription>
-          Streak: {stats.current_streak.toString()} days (longest {stats.longest_streak.toString()})
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <div>
-          <h4 className="mb-1 text-xs font-medium text-muted-foreground">By hour (local)</h4>
-          <div className="flex items-end gap-0.5">
-            {byHour.map((b, i) => {
-              const max = Math.max(1, ...byHour.map((x) => x.count))
-              const h = Math.round((b.count / max) * 48)
-              return (
-                <div
-                  key={i}
-                  title={`${b.label}:00 — ${b.count}`}
-                  className="w-full rounded-sm bg-primary/70"
-                  style={{ height: `${Math.max(2, h)}px` }}
-                />
-              )
-            })}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">Hourly breakdown</CardTitle>
+          <div className="flex gap-1">
+            <PeriodButton current={period} value="month" make={statsPeriodMonth} onSelect={onPeriod} label="1M" />
+            <PeriodButton current={period} value="threemonths" make={statsPeriodThreeMonths} onSelect={onPeriod} label="3M" />
+            <PeriodButton current={period} value="year" make={statsPeriodYear} onSelect={onPeriod} label="1Y" />
           </div>
         </div>
-        <div>
-          <h4 className="mb-1 text-xs font-medium text-muted-foreground">Calendar (reviews per day)</h4>
-          <HeatStrip days={stats.daily} />
-        </div>
+      </CardHeader>
+      <CardContent>
+        {!stats ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : !hasData ? (
+          <p className="text-sm text-muted-foreground">No reviews in this range.</p>
+        ) : (
+          <ChartContainer config={hourConfig} className="h-[240px] w-full">
+            <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+              <CartesianGrid vertical={false} />
+              <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} interval={1} />
+              <YAxis yAxisId="left" allowDecimals={false} tickLine={false} axisLine={false} width={36} />
+              <YAxis
+                yAxisId="right"
+                orientation="right"
+                domain={[0, 1]}
+                tickLine={false}
+                axisLine={false}
+                width={40}
+                tickFormatter={(v: number) => `${Math.round(Number(v) * 100)}%`}
+              />
+              <ChartTooltip cursor={false} content={<HourTooltip />} />
+              <Bar yAxisId="left" dataKey="total" isAnimationActive={false}>
+                {data.map((d, i) => (
+                  <Cell key={i} fill={blueForCount(d.total, maxTotal)} />
+                ))}
+              </Bar>
+              <Area
+                yAxisId="right"
+                dataKey="correctRatio"
+                type="monotone"
+                connectNulls={false}
+                stroke="var(--color-hourcorrect)"
+                fill="var(--color-hourcorrect)"
+                fillOpacity={0.12}
+                strokeWidth={1.5}
+                dot={false}
+                isAnimationActive={false}
+              />
+            </ComposedChart>
+          </ChartContainer>
+        )}
       </CardContent>
     </Card>
   )
@@ -996,23 +1074,5 @@ function Sparkline({ points, height = 32 }: { points: number[]; height?: number 
   )
 }
 
-function HeatStrip({ days }: { days: { date: string; reviews: bigint }[] }) {
-  if (days.length === 0) return <p className="text-sm text-muted-foreground">No activity.</p>
-  const max = Math.max(1, ...days.map((d) => Number(d.reviews)))
-  return (
-    <div className="flex flex-wrap gap-0.5">
-      {days.map((d) => {
-        const intensity = Number(d.reviews) / max
-        return (
-          <div
-            key={d.date}
-            title={`${d.date}: ${d.reviews.toString()}`}
-            className="size-3 rounded-[2px] bg-primary"
-            style={{ opacity: 0.15 + intensity * 0.85 }}
-          />
-        )
-      })}
-    </div>
-  )
-}
+
 

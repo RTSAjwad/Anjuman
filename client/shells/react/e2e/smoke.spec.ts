@@ -74,23 +74,30 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await page.getByRole("tab", { name: "Stats" }).click()
   await expect(page.getByText("Answer buttons")).toBeVisible()
   await expect(page.getByText("Days studied", { exact: true })).toBeVisible()
+  await expect(page.getByText("Hourly breakdown")).toBeVisible()
   await shot(page, "teacher-stats")
 
-  // Both the Answer-buttons card and the Reviews card have 1M/3M/1Y; the
-  // Answer-buttons card renders first in the DOM, so .first() targets it.
-  await page.getByRole("button", { name: "3M", exact: true }).first().click()
+  // Three cards share 1M/3M/1Y now; DOM order is
+  // Answer buttons -> Reviews -> Hourly breakdown.
+  const range = (name: string) => page.getByRole("button", { name, exact: true })
+
+  // Answer buttons (first 3M in DOM).
+  await range("3M").first().click()
   await expect(page.getByText("Answer buttons")).toBeVisible()
   await shot(page, "teacher-stats-3m")
 
-  // Reviews card: exercise the reviews<->time toggle (Reviews-only button) and
-  // the 1Y range (the Reviews card renders after the Answer-buttons card, so
-  // its 1Y is the last one).
+  // Reviews card: the reviews<->time toggle is unique; its 1Y is the 2nd 1Y.
   await page.getByRole("button", { name: "Time", exact: true }).click()
   await expect(page.getByText("Days studied", { exact: true })).toBeVisible()
   await shot(page, "teacher-stats-time")
-  await page.getByRole("button", { name: "1Y", exact: true }).last().click()
-  await page.waitForTimeout(500)
+  await range("1Y").nth(1).click()
+  await page.waitForTimeout(400)
   await shot(page, "teacher-stats-1y")
+
+  // Hourly breakdown: its 3M is the last 3M in DOM.
+  await range("3M").last().click()
+  await page.waitForTimeout(400)
+  await shot(page, "teacher-stats-hours-3m")
 
   // --- Dashboard ---
   await openNav(page, "Dashboard")
