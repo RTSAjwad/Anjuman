@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import type {
   ActivityStatsView,
+  AddedStatsView,
   AnswerButtonsStatsView,
   CardStateCountsView,
   DeckSummary,
@@ -21,6 +22,7 @@ import {
   eventIntervalsRequested,
   eventRetentionTableRequested,
   eventActivityRequested,
+  eventAddedRequested,
   eventExportRequested,
   eventFutureDueRequested,
   eventNoteTypesRequested,
@@ -89,6 +91,7 @@ export function StatsScreen() {
   const [hourPeriod, setHourPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
   const [futureRange, setFutureRange] = useState<StatsPeriod>(() => statsPeriodMonth())
   const [futureBacklog, setFutureBacklog] = useState(false)
+  const [addedRange, setAddedRange] = useState<StatsPeriod>(() => statsPeriodMonth())
   const [calYear, setCalYear] = useState<number>(() => new Date().getFullYear())
   const [deckId, setDeckId] = useState(NONE)
   const [noteTypeId, setNoteTypeId] = useState(NONE)
@@ -101,6 +104,7 @@ export function StatsScreen() {
   const intervalStats = view?.interval_stats ?? null
   const retentionTable = view?.retention_table ?? null
   const futureDue = view?.future_due_stats ?? null
+  const addedStats = view?.added_stats ?? null
   const hoursStats = view?.hours_stats ?? null
   const activity = view?.activity ?? null
   const exportData = view?.export_data ?? null
@@ -150,6 +154,7 @@ export function StatsScreen() {
     update(eventIntervalsRequested())
     update(eventRetentionTableRequested())
     update(eventFutureDueRequested())
+    update(eventAddedRequested())
     update(eventActivityRequested())
     // Populate the filter pickers (note types / tags) — otherwise empty when
     // Stats is opened from the deck list without visiting those screens.
@@ -297,10 +302,11 @@ export function StatsScreen() {
         onBacklog={setFutureBacklog}
       />
 
+      <AddedCard stats={addedStats} range={addedRange} onRange={setAddedRange} />
+
       {/* New cards — empty placeholders until implemented one by one. */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <PlaceholderCard title="Today" />
-        <PlaceholderCard title="Added" />
         <PlaceholderCard title="Card retrievability" />
       </div>
 
@@ -855,8 +861,8 @@ const futureDueConfig = {
 
 // d3-linear `tickIncrement` approximated for day counts: snap to a 1/2/5 × 10^k
 // step. This reproduces Anki's bar widths (1 day for 1M/3M, 5 for 1Y, ~100 for
-// All, ~10 with a large backlog).
-function futureDueStep(raw: number): number {
+// All, ~10 with a large backlog). Shared by the Future due and Added cards.
+function niceStep(raw: number): number {
   if (!(raw > 0)) return 1
   const power = Math.floor(Math.log10(raw))
   const base = Math.pow(10, power)
@@ -904,7 +910,7 @@ function buildFutureDueBins(
   const xMax = Math.max(cap, xMin + 1)
   const span = xMax - xMin
   const desiredBars = Math.min(70, Math.max(1, span))
-  const width = futureDueStep(span / desiredBars)
+  const width = niceStep(span / desiredBars)
   const numBuckets = Math.max(1, Math.ceil(span / width))
 
   const buckets: FutureDueBucket[] = Array.from({ length: numBuckets }, (_, i) => {
@@ -953,7 +959,6 @@ function FutureDueCard({ stats, range, onRange, backlog, onBacklog }: {
     kind === "threemonths" || kind === "year" || kind === "all" ? kind : "month"
   const bins = stats ? buildFutureDueBins(stats, rangeKind, backlog) : null
   const data = bins ? bins.buckets.map((b) => ({ ...b, label: futureBucketLabel(b) })) : []
-  const tickInterval = data.length > 8 ? Math.max(0, Math.ceil(data.length / 8) - 1) : 0
   const dailyLoad = stats ? Number(stats.daily_load) : 0
 
   return (
@@ -987,7 +992,7 @@ function FutureDueCard({ stats, range, onRange, backlog, onBacklog }: {
             <ChartContainer config={futureDueConfig} className="h-[260px] w-full">
               <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
                 <CartesianGrid vertical={false} />
-                <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} interval={tickInterval} />
+                <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} interval="preserveStartEnd" />
                 <YAxis yAxisId="left" allowDecimals={false} tickLine={false} axisLine={false} width={36} />
                 <YAxis yAxisId="right" allowDecimals={false} orientation="right" tickLine={false} axisLine={false} width={40} />
                 <ChartTooltip cursor={false} content={<FutureDueTooltip />} />
@@ -1010,6 +1015,163 @@ function FutureDueCard({ stats, range, onRange, backlog, onBacklog }: {
                 ["Average", `${Math.round(bins.total / Math.max(1, bins.span))} reviews/day`],
                 ["Due tomorrow", `${bins.dueTomorrow} ${bins.dueTomorrow === 1 ? "review" : "reviews"}`],
                 ["Daily load", `${dailyLoad} reviews/day`],
+              ] as [string, string][]).map(([label, value]) => (
+                <div key={label} className="flex items-baseline justify-between gap-3 border-b border-border/50 py-0.5 text-xs">
+                  <span className="text-muted-foreground">{label}</span>
+                  <span className="tabular-nums">{value}</span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+type AddedBucket = {
+  daysAgoStart: number
+  daysAgoEnd: number
+  count: number
+  cumulative: number
+}
+
+const addedConfig = {
+  count: { label: "Added", color: "var(--primary)" },
+  cumulative: { label: "Running total", color: "var(--muted-foreground)" },
+} satisfies ChartConfig
+
+function addedBucketLabel(b: AddedBucket): string {
+  if (b.daysAgoEnd === 0) return "0"
+  return b.daysAgoStart === b.daysAgoEnd ? String(b.daysAgoStart) : `${b.daysAgoStart}-${b.daysAgoEnd}`
+}
+
+function addedDayLabel(b: AddedBucket): string {
+  if (b.daysAgoEnd === 0) return "Today"
+  if (b.daysAgoStart === b.daysAgoEnd) {
+    return `${b.daysAgoStart} day${b.daysAgoStart === 1 ? "" : "s"} ago`
+  }
+  return `${b.daysAgoStart}-${b.daysAgoEnd} days ago`
+}
+
+// Bin the sparse added-by-day map client-side (mirrors Anki's added graph): the
+// rightmost bucket is today, then days-ago ranges of a nice step anchored at 0,
+// so 1M/3M are daily, 1Y is 5-day (1-5 … 361-365), and All scales with history.
+function buildAddedBins(stats: AddedStatsView, range: FutureDueRange): {
+  buckets: AddedBucket[]
+  span: number
+  total: number
+} {
+  const counts = new Map<number, number>()
+  for (const d of stats.days) counts.set(Number(d.day_offset), Number(d.count))
+  const offsets = [...counts.keys()]
+  const oldest = offsets.length > 0 ? Math.min(...offsets) : 0
+  const xMin =
+    range === "month" ? -31
+    : range === "threemonths" ? -90
+    : range === "year" ? -365
+    : Math.min(oldest, 0)
+  const span = Math.max(1, -xMin)
+  const desiredBars = Math.min(70, span)
+  const width = niceStep(span / desiredBars)
+  const numBuckets = 1 + Math.max(0, Math.ceil(span / width))
+
+  const buckets: AddedBucket[] = []
+  for (let j = 0; j < numBuckets; j++) {
+    if (j === 0) {
+      buckets.push({ daysAgoStart: 0, daysAgoEnd: 0, count: 0, cumulative: 0 })
+    } else {
+      const start = (j - 1) * width + 1
+      buckets.push({ daysAgoStart: start, daysAgoEnd: j * width, count: 0, cumulative: 0 })
+    }
+  }
+
+  let total = 0
+  for (const [day, count] of counts.entries()) {
+    if (day > 0 || day < xMin) continue
+    const daysAgo = -day
+    const idx = daysAgo === 0 ? 0 : Math.min(numBuckets - 1, 1 + Math.floor((daysAgo - 1) / width))
+    buckets[idx].count += count
+    total += count
+  }
+
+  // oldest → newest, so the x-axis reads left→right with today on the right.
+  buckets.reverse()
+  let running = 0
+  for (const b of buckets) {
+    running += b.count
+    b.cumulative = running
+  }
+  return { buckets, span, total }
+}
+
+function AddedTooltip({ active, payload }: { active?: boolean; payload?: any[] }) {
+  if (!active || !payload || payload.length === 0) return null
+  const row = payload[0].payload as AddedBucket
+  return (
+    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs shadow-md">
+      <div className="mb-1 font-medium">{addedDayLabel(row)}</div>
+      <div>
+        {row.count} {row.count === 1 ? "card" : "cards"} added
+      </div>
+      <div className="text-muted-foreground">Running total: {row.cumulative}</div>
+    </div>
+  )
+}
+
+function AddedCard({ stats, range, onRange }: {
+  stats: AddedStatsView | null
+  range: StatsPeriod
+  onRange: (p: StatsPeriod) => void
+}) {
+  const kind = range.kind.toLowerCase()
+  const rangeKind: FutureDueRange =
+    kind === "threemonths" || kind === "year" || kind === "all" ? kind : "month"
+  const bins = stats ? buildAddedBins(stats, rangeKind) : null
+  const data = bins ? bins.buckets.map((b) => ({ ...b, label: addedBucketLabel(b) })) : []
+
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">Added</CardTitle>
+          <div className="flex gap-1">
+            <PeriodButton current={range} value="month" make={statsPeriodMonth} onSelect={onRange} label="1M" />
+            <PeriodButton current={range} value="threemonths" make={statsPeriodThreeMonths} onSelect={onRange} label="3M" />
+            <PeriodButton current={range} value="year" make={statsPeriodYear} onSelect={onRange} label="1Y" />
+            <PeriodButton current={range} value="all" make={statsPeriodAll} onSelect={onRange} label="All" />
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {!bins ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : (
+          <>
+            <ChartContainer config={addedConfig} className="h-[260px] w-full">
+              <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                <CartesianGrid vertical={false} />
+                <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} interval="preserveStartEnd" />
+                <YAxis yAxisId="left" allowDecimals={false} tickLine={false} axisLine={false} width={36} />
+                <YAxis yAxisId="right" allowDecimals={false} orientation="right" tickLine={false} axisLine={false} width={40} />
+                <ChartTooltip cursor={false} content={<AddedTooltip />} />
+                <Bar yAxisId="left" dataKey="count" fill="var(--color-count)" isAnimationActive={false} />
+                <Area
+                  yAxisId="right"
+                  dataKey="cumulative"
+                  type="monotone"
+                  stroke="var(--color-cumulative)"
+                  fill="var(--color-cumulative)"
+                  fillOpacity={0.12}
+                  strokeWidth={1.5}
+                  isAnimationActive={false}
+                />
+              </ComposedChart>
+            </ChartContainer>
+            <div className="mt-3 grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
+              {([
+                ["Total", `${bins.total} ${bins.total === 1 ? "card" : "cards"}`],
+                ["Average", `${Math.round(bins.total / bins.span)} cards/day`],
               ] as [string, string][]).map(([label, value]) => (
                 <div key={label} className="flex items-baseline justify-between gap-3 border-b border-border/50 py-0.5 text-xs">
                   <span className="text-muted-foreground">{label}</span>

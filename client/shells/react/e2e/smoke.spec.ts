@@ -97,6 +97,17 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await futureDueCard.getByRole("button", { name: "1Y", exact: true }).click()
   await futureDueCard.getByRole("button", { name: "1M", exact: true }).click()
 
+  // Added card: Total + Average footer, and range switching.
+  const addedCard = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText("Added", { exact: true }) })
+  await expect(addedCard.getByText("Total", { exact: true })).toBeVisible()
+  await expect(addedCard.getByText("Average", { exact: true })).toBeVisible()
+  await addedCard.getByRole("button", { name: "3M", exact: true }).click()
+  await addedCard.getByRole("button", { name: "1Y", exact: true }).click()
+  await addedCard.getByRole("button", { name: "All", exact: true }).click()
+  await addedCard.getByRole("button", { name: "1M", exact: true }).click()
+
   // Retention table: caption, rows, mode pills, and the ? help tooltip.
   const retentionCard = page
     .locator('[data-slot="card"]')
@@ -121,8 +132,9 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await page.mouse.move(0, 0)
   await shot(page, "teacher-stats")
 
-  // Three cards share 1M/3M/1Y now; DOM order is
-  // Answer buttons -> Reviews -> Hourly breakdown.
+  // Five cards share 1M/3M/1Y now; DOM order is
+  // Answer buttons -> Reviews -> Future due -> Added -> Hourly breakdown.
+  // So the first 3M is Answer buttons, the 2nd 1Y is Reviews, the last 3M is Hourly.
   const range = (name: string) => page.getByRole("button", { name, exact: true })
 
   // Answer buttons (first 3M in DOM).
