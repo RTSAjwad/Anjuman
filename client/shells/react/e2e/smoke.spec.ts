@@ -1,0 +1,125 @@
+import { test, expect, type Page, type TestInfo } from "@playwright/test"
+import { mkdirSync } from "node:fs"
+import { resolve } from "node:path"
+
+// Smoke tests for the statistics / analytics surfaces. Each test logs in with a
+// dev seed account (quick-login buttons), walks a screen, screenshots it, and
+// fails on any uncaught JS error, WASM panic, or API 5xx.
+//
+// Screenshots land in e2e/artifacts/*.png for inspection.
+
+const ARTIFACTS = resolve("e2e/artifacts")
+
+// Console errors that are environmental noise, not app bugs.
+const IGNORE_CONSOLE = [
+  /Download the React DevTools/i,
+  /favicon/i,
+  /Failed to load resource.*favicon/i,
+]
+
+type Collected = { console: string[]; pageErrors: string[]; serverErrors: string[] }
+
+function track(page: Page): Collected {
+  const c: Collected = { console: [], pageErrors: [], serverErrors: [] }
+  page.on("console", (m) => {
+    if (m.type() !== "error") return
+    const text = m.text()
+    if (IGNORE_CONSOLE.some((re) => re.test(text))) return
+    c.console.push(text)
+  })
+  page.on("pageerror", (e) => c.pageErrors.push(e.message))
+  page.on("response", (r) => {
+    // The API lives on :3000 (cross-origin from the Vite dev server).
+    if (r.status() >= 500 && r.url().includes(":3000")) {
+      c.serverErrors.push(`${r.status()} ${r.request().method()} ${r.url()}`)
+    }
+  })
+  return c
+}
+
+async function loginAs(page: Page, who: "Teacher" | "Admin" | "Student") {
+  await page.goto("/")
+  await page.getByRole("button", { name: who, exact: true }).click()
+  // The Decks screen (with its Decks/Stats tabs) only renders once authenticated.
+  await expect(page.getByRole("tab", { name: "Stats" })).toBeVisible({ timeout: 20_000 })
+}
+
+/** Open the sidebar if collapsed, then click the named nav item. */
+async function openNav(page: Page, name: string) {
+  const target = page.getByRole("button", { name, exact: true })
+  if ((await target.count()) === 0 || !(await target.first().isVisible())) {
+    await page.getByRole("button", { name: /toggle sidebar/i }).click()
+  }
+  await page.getByRole("button", { name, exact: true }).click()
+}
+
+async function shot(page: Page, name: string) {
+  mkdirSync(ARTIFACTS, { recursive: true })
+  await page.screenshot({ path: resolve(ARTIFACTS, `${name}.png`), fullPage: true })
+}
+
+async function assertClean(info: TestInfo, c: Collected) {
+  await info.attach("console-errors", { body: JSON.stringify(c.console, null, 2), contentType: "application/json" })
+  await info.attach("server-errors", { body: JSON.stringify(c.serverErrors, null, 2), contentType: "application/json" })
+  expect(c.pageErrors, `uncaught JS/WASM errors:\n${c.pageErrors.join("\n")}`).toEqual([])
+  expect(c.serverErrors, `API 5xx responses:\n${c.serverErrors.join("\n")}`).toEqual([])
+  expect(c.console, `console errors:\n${c.console.join("\n")}`).toEqual([])
+}
+
+test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page }, info) => {
+  const errs = track(page)
+  await loginAs(page, "Teacher")
+
+  // --- Stats tab ---
+  await page.getByRole("tab", { name: "Stats" }).click()
+  await expect(page.getByText("Answer buttons")).toBeVisible()
+  await expect(page.getByText("Reviews by state")).toBeVisible()
+  await shot(page, "teacher-stats")
+
+  // Period toggle should re-render without errors.
+  await page.getByRole("button", { name: "All", exact: true }).click()
+  await expect(page.getByText("Answer buttons")).toBeVisible()
+  await shot(page, "teacher-stats-all")
+
+  // --- Dashboard ---
+  await openNav(page, "Dashboard")
+  await expect(page.getByText("Needs attention", { exact: true })).toBeVisible()
+  await shot(page, "teacher-dashboard")
+
+  // Drill into the first class if any are listed.
+  const classRows = page.locator("main button:has-text('students')")
+  if ((await classRows.count()) > 0) {
+    await classRows.first().click()
+    await page.waitForTimeout(500)
+    await shot(page, "teacher-class-analytics")
+  }
+
+  // --- Deck manage dialog ---
+  await openNav(page, "Decks")
+  const actions = page.locator('button[aria-label^="Actions for "]')
+  await expect(actions.first()).toBeVisible()
+  await actions.first().click()
+  await page.getByRole("menuitem", { name: "Manage" }).click()
+  await expect(page.getByRole("heading", { name: "Manage deck" })).toBeVisible()
+  await shot(page, "teacher-deck-manage")
+
+  await assertClean(info, errs)
+})
+
+test("student: own stats work; dashboard nav hidden", async ({ page }, info) => {
+  const errs = track(page)
+  await loginAs(page, "Student")
+
+  await page.getByRole("tab", { name: "Stats" }).click()
+  await expect(page.getByText("Answer buttons")).toBeVisible()
+  await shot(page, "student-stats")
+
+  // The Dashboard nav item is gated on can_view_dashboard (teacher/admin only).
+  const target = page.getByRole("button", { name: "Dashboard", exact: true })
+  if ((await target.count()) === 0 || !(await target.first().isVisible())) {
+    await page.getByRole("button", { name: /toggle sidebar/i }).click()
+  }
+  await expect(page.getByRole("button", { name: "Dashboard", exact: true })).toHaveCount(0)
+
+  await assertClean(info, errs)
+})
