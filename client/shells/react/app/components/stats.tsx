@@ -306,23 +306,24 @@ export function StatsScreen() {
           </CardContent>
         </Card>
 
-        <DistributionCard
+        <DistributionRangeCard
           title="Intervals"
-          description="Current card interval distribution."
-          rows={intervalStats ? intervalStats.interval_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
-          trend={intervalStats ? intervalStats.interval_trend.map((p) => p.average) : null}
+          description="Delays until review cards are shown again."
+          buckets={intervalStats ? intervalStats.interval_distribution : null}
+          kind="interval"
         />
 
-        <DistributionCard
+        <DistributionRangeCard
           title="Stability"
-          description="Current FSRS stability distribution."
-          rows={intervalStats ? intervalStats.stability_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
-          trend={intervalStats ? intervalStats.stability_trend.map((p) => p.average) : null}
+          description="The delay at which retrievability falls to 90%."
+          buckets={intervalStats ? intervalStats.stability_distribution : null}
+          kind="stability"
         />
 
+        {/* Difficulty percent histogram pending core data. */}
         <DistributionCard
           title="Difficulty"
-          description="Current FSRS difficulty distribution."
+          description="The higher the difficulty, the slower stability will increase."
           rows={intervalStats ? intervalStats.difficulty_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
         />
 
@@ -839,6 +840,185 @@ function DistributionCard({ title, description, rows, trend }: {
   )
 }
 
+type StatBucketInput = { value: bigint | number; count: bigint | number }
+
+function statMap(buckets: readonly StatBucketInput[]): Map<number, number> {
+  const m = new Map<number, number>()
+  for (const b of buckets) {
+    const v = Number(b.value)
+    m.set(v, (m.get(v) ?? 0) + Number(b.count))
+  }
+  return m
+}
+
+// Anki's easeQuantile over a value→count map: the value where the cumulative
+// count reaches q × total.
+function statQuantile(map: Map<number, number>, q: number): number {
+  const keys = [...map.keys()].sort((a, b) => a - b)
+  if (keys.length === 0) return 0
+  let total = 0
+  for (const c of map.values()) total += c
+  let count = total * q
+  for (const k of keys) {
+    count -= map.get(k) ?? 0
+    if (count <= 0) return k
+  }
+  return keys[keys.length - 1]
+}
+
+// A nice-bounded domain + step over [min,max] with ~desiredBars bars (approx of
+// d3 scaleLinear().nice() + ticks; step snaps to 1/2/5×10^k).
+function niceBinDomain(min: number, max: number, desiredBars: number): { min: number; max: number; step: number } {
+  const span = Math.max(1, max - min)
+  const step = Math.max(1, niceStep(span / Math.max(1, desiredBars)))
+  let lo = Math.floor(min / step) * step
+  let hi = Math.ceil(max / step) * step
+  if (hi <= lo) hi = lo + step
+  return { min: lo, max: hi, step }
+}
+
+function binStatMap(map: Map<number, number>, domain: { min: number; max: number; step: number }): {
+  bins: { start: number; end: number; count: number }[]
+  total: number
+} {
+  const num = Math.max(1, Math.round((domain.max - domain.min) / domain.step))
+  const bins = Array.from({ length: num }, (_, i) => {
+    const start = domain.min + i * domain.step
+    return { start, end: start + domain.step - 1, count: 0 }
+  })
+  for (const [v, c] of map.entries()) {
+    if (v < domain.min || v > domain.max) continue
+    const idx = Math.min(num - 1, Math.max(0, Math.floor((v - domain.min) / domain.step)))
+    bins[idx].count += c
+  }
+  let total = 0
+  for (const b of bins) total += b.count
+  return { bins, total }
+}
+
+function formatMonths(days: number): string {
+  return `${(days / 30).toFixed(1)} months`
+}
+
+const distConfig = {
+  count: { label: "Cards", color: "var(--primary)" },
+  cumulative: { label: "Running total", color: "var(--muted-foreground)" },
+} satisfies ChartConfig
+
+type DistMode = "month" | "p50" | "p95" | "all"
+type DistKind = "interval" | "stability"
+
+function distRangeMax(map: Map<number, number>, mode: DistMode): number {
+  const keys = [...map.keys()]
+  const maxV = keys.length > 0 ? Math.max(...keys) : 0
+  switch (mode) {
+    case "month":
+      return Math.min(maxV, 30)
+    case "p50":
+      return Math.round(statQuantile(map, 0.5))
+    case "p95":
+      return Math.round(statQuantile(map, 0.95))
+    default:
+      return maxV
+  }
+}
+
+function DistTooltip({ active, payload, kind }: { active?: boolean; payload?: any[]; kind: DistKind }) {
+  if (!active || !payload || payload.length === 0) return null
+  const row = payload[0].payload as { start: number; end: number; count: number; cumulative: number }
+  const range = row.start === row.end ? `${row.start} day` : `${row.start}~${row.end} day`
+  return (
+    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs shadow-md">
+      <div className="mb-1 font-medium">
+        {row.count} {row.count === 1 ? "card" : "cards"} with a {range} {kind}
+      </div>
+      <div className="text-muted-foreground">Running total: {row.cumulative.toFixed(1)}%</div>
+    </div>
+  )
+}
+
+// Anki's Intervals / Stability card: bar chart of the current per-card value with
+// a cumulative-percentage area, over 1 month / 50% / 95% / all ranges, plus the
+// median (in months).
+function DistributionRangeCard({ title, description, buckets, kind }: {
+  title: string
+  description: string
+  buckets: readonly StatBucketInput[] | null
+  kind: DistKind
+}) {
+  const [mode, setMode] = useState<DistMode>("month")
+  const map = buckets ? statMap(buckets) : new Map<number, number>()
+  const maxV = distRangeMax(map, mode)
+  const domain = niceBinDomain(0, Math.max(1, maxV), Math.min(70, Math.max(1, maxV)))
+  const { bins, total } = binStatMap(map, domain)
+  let running = 0
+  const data = bins.map((b) => {
+    running += b.count
+    return {
+      ...b,
+      label: b.start === b.end ? String(b.start) : `${b.start}-${b.end}`,
+      cumulative: total > 0 ? (running / total) * 100 : 0,
+    }
+  })
+  const median = Math.round(statQuantile(map, 0.5))
+
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">{title}</CardTitle>
+          <div className="flex gap-1">
+            <Button variant={mode === "month" ? "default" : "outline"} size="xs" onClick={() => setMode("month")}>1M</Button>
+            <Button variant={mode === "p50" ? "default" : "outline"} size="xs" onClick={() => setMode("p50")}>50%</Button>
+            <Button variant={mode === "p95" ? "default" : "outline"} size="xs" onClick={() => setMode("p95")}>95%</Button>
+            <Button variant={mode === "all" ? "default" : "outline"} size="xs" onClick={() => setMode("all")}>All</Button>
+          </div>
+        </div>
+        <CardDescription>{description}</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        {!buckets ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : total === 0 ? (
+          <p className="text-sm text-muted-foreground">No cards.</p>
+        ) : (
+          <>
+            <ChartContainer config={distConfig} className="h-[220px] w-full">
+              <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                <CartesianGrid vertical={false} />
+                <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} interval="preserveStartEnd" />
+                <YAxis yAxisId="left" allowDecimals={false} tickLine={false} axisLine={false} width={36} />
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  domain={[0, 100]}
+                  tickLine={false}
+                  axisLine={false}
+                  width={40}
+                  tickFormatter={(v: number) => `${Math.round(Number(v))}%`}
+                />
+                <ChartTooltip cursor={false} content={<DistTooltip kind={kind} />} />
+                <Bar yAxisId="left" dataKey="count" fill="var(--color-count)" isAnimationActive={false} />
+                <Area
+                  yAxisId="right"
+                  dataKey="cumulative"
+                  type="monotone"
+                  stroke="var(--color-cumulative)"
+                  fill="var(--color-cumulative)"
+                  fillOpacity={0.12}
+                  strokeWidth={1.5}
+                  isAnimationActive={false}
+                />
+              </ComposedChart>
+            </ChartContainer>
+            <p className="text-xs text-muted-foreground">Median {kind}: {formatMonths(median)}</p>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 function fmtStudyTime(totalSeconds: number): string {
   if (totalSeconds < 60) {
     const s = Math.round(totalSeconds)
@@ -1235,8 +1415,6 @@ function AddedCard({ stats, range, onRange }: {
   )
 }
 
-const RETRIEVABILITY_BARS = 20
-
 // Red (0%) → yellow (50%) → green (100%), approximating d3 interpolateRdYlGn.
 function retrievabilityColor(percent: number): string {
   const hue = Math.max(0, Math.min(120, percent * 1.2))
@@ -1247,25 +1425,36 @@ const retrievabilityConfig = {
   count: { label: "Cards", color: "var(--primary)" },
 } satisfies ChartConfig
 
-// Merge the server's sparse 1% bins into 20 display bars of 5% each.
-function buildRetrievabilityBars(stats: RetrievabilityStatsView): {
+type PctMode = "p50" | "p95" | "p100" | "all"
+
+// Anki's percentage-range domain: 50% → central [p25,p75], 95% → [p2.5,p97.5],
+// 100% → [min,max], all → [0,100]; then nice-bounded with ~20 bars.
+function pctRangeDomain(map: Map<number, number>, mode: PctMode): { min: number; max: number; step: number } {
+  if (mode === "all") return niceBinDomain(0, 100, 20)
+  const q = mode === "p50" ? 0.75 : mode === "p95" ? 0.975 : 1
+  const min = statQuantile(map, 1 - q)
+  const max = statQuantile(map, q)
+  return niceBinDomain(min, max, 20)
+}
+
+function buildRetrievabilityBars(stats: RetrievabilityStatsView, mode: PctMode): {
   label: string
+  start: number
+  end: number
   count: number
   color: string
 }[] {
-  const width = 100 / RETRIEVABILITY_BARS
-  const bars = Array.from({ length: RETRIEVABILITY_BARS }, (_, i) => {
-    const start = Math.round(i * width)
-    const end = i === RETRIEVABILITY_BARS - 1 ? 100 : Math.round((i + 1) * width) - 1
-    return { start, end, count: 0 }
-  })
+  const map = new Map<number, number>()
   for (const b of stats.retrievability) {
     const p = Math.min(100, Math.max(0, Number(b.percent)))
-    const idx = Math.min(RETRIEVABILITY_BARS - 1, Math.floor(p / width))
-    bars[idx].count += Number(b.count)
+    map.set(p, (map.get(p) ?? 0) + Number(b.count))
   }
-  return bars.map((b) => ({
-    label: `${b.start}-${b.end}`,
+  const domain = pctRangeDomain(map, mode)
+  const { bins } = binStatMap(map, domain)
+  return bins.map((b) => ({
+    label: b.start === b.end ? String(b.start) : `${b.start}-${b.end}`,
+    start: b.start,
+    end: b.end,
     count: b.count,
     color: retrievabilityColor((b.start + b.end) / 2),
   }))
@@ -1273,10 +1462,11 @@ function buildRetrievabilityBars(stats: RetrievabilityStatsView): {
 
 function RetrievabilityTooltip({ active, payload }: { active?: boolean; payload?: any[] }) {
   if (!active || !payload || payload.length === 0) return null
-  const row = payload[0].payload as { label: string; count: number }
+  const row = payload[0].payload as { start: number; end: number; count: number }
+  const range = row.start === row.end ? `${row.start}%` : `${row.start}%-${row.end}%`
   return (
     <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs shadow-md">
-      <div className="font-medium">{row.label}%</div>
+      <div className="font-medium">{range}</div>
       <div className="text-muted-foreground">
         {row.count} {row.count === 1 ? "card" : "cards"}
       </div>
@@ -1285,10 +1475,11 @@ function RetrievabilityTooltip({ active, payload }: { active?: boolean; payload?
 }
 
 // Anki's Card retrievability: histogram of current FSRS retrievability across
-// cards with a memory state, coloured red→green, with average + estimated total
-// knowledge in the footer.
+// cards with a memory state, coloured red→green, over 50%/95%/100%/all ranges,
+// with average + estimated total knowledge in the footer.
 function RetrievabilityCard({ stats }: { stats: RetrievabilityStatsView | null }) {
-  const bars = stats ? buildRetrievabilityBars(stats) : []
+  const [mode, setMode] = useState<PctMode>("p100")
+  const bars = stats ? buildRetrievabilityBars(stats, mode) : []
   const hasData = bars.some((b) => b.count > 0)
   const average = stats ? stats.average : 0
   const sumByCard = stats ? Number(stats.sum_by_card) : 0
@@ -1297,7 +1488,16 @@ function RetrievabilityCard({ stats }: { stats: RetrievabilityStatsView | null }
   return (
     <Card size="sm">
       <CardHeader>
-        <CardTitle className="text-sm">Card retrievability</CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">Card retrievability</CardTitle>
+          <div className="flex gap-1">
+            <Button variant={mode === "p50" ? "default" : "outline"} size="xs" onClick={() => setMode("p50")}>50%</Button>
+            <Button variant={mode === "p95" ? "default" : "outline"} size="xs" onClick={() => setMode("p95")}>95%</Button>
+            <Button variant={mode === "p100" ? "default" : "outline"} size="xs" onClick={() => setMode("p100")}>100%</Button>
+            <Button variant={mode === "all" ? "default" : "outline"} size="xs" onClick={() => setMode("all")}>All</Button>
+          </div>
+        </div>
+        <CardDescription>The probability of recalling a card today.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {!stats ? (
