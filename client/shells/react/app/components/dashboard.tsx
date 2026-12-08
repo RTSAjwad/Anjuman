@@ -34,7 +34,7 @@ import { Badge } from "~/components/ui/badge"
 import { cn } from "~/lib/utils"
 
 // Human label for the dashboard "needs attention" reasons. The server emits
-// `"inactive_7d"` and `"low_retention"` (see CARVEOUT_DASHBOARD.md).
+// `"inactive_7d"` and `"low_retention"`.
 function attentionReasonLabel(reason: string): string {
   switch (reason) {
     case "inactive_7d":

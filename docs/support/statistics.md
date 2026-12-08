@@ -92,9 +92,8 @@ v1 endpoints are either extended or superseded (see §6 decisions).
 | US-10.16 | `GET /stats/added` (per-day card-additions map) | ✅ core+server |
 | US-10.17 | `GET /stats/retrievability` (per-card FSRS R histogram) | ✅ core+server |
 
-Shell rendering for all of the above is consolidated in
-[`docs/client/CARVEOUT_STATS.md`](../client/CARVEOUT_STATS.md) and
-[`docs/client/CARVEOUT_DASHBOARD.md`](../client/CARVEOUT_DASHBOARD.md).
+Shell rendering for all of the above is covered by the local carve-outs
+(not committed to the repo).
 
 ---
 

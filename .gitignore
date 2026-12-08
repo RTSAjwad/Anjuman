@@ -30,3 +30,6 @@ result/
 *.swp
 .idea/
 .vscode/
+
+# Agent carve-outs are local-only workflow notes — never commit.
+docs/client/CARVEOUT_*.md

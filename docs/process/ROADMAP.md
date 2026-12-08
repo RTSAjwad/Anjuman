@@ -2188,8 +2188,8 @@ implemented and tested: `ShowClasses` → `CurrentRoute::Classes`, `ClassView`/
 `ClassCreate { name, description }`, `ClassRename`, `ClassArchive`, `ClassDelete`,
 `ClassAddMember`, `ClassRemoveMember`. The class-governance authorization is
 **no admin trump** (admins behave as teachers — see the stage 9 settled
-decision and `server/tests/classes.rs`). Shell rendering is pending (see
-`docs/client/CARVEOUT_CLASSES.md`). Dashboard + analytics are split into
+decision and `server/tests/classes.rs`). Shell rendering is pending.
+Dashboard + analytics are split into
 **US-4.15b** (the follow-up story below).
 
 **Acceptance criteria (class CRUD + roster — done)**
@@ -2877,7 +2877,7 @@ card counts, review counts, answer-button shares, and time spent,
 
 **Status — core + server done (2026-12); shell pending.** `GET /stats` and the
 core surface are implemented and tested. Rendering the Stats screen is the shell
-carve-out (see `docs/client/CARVEOUT_STATS.md`). Time bucketing is UTC
+carve-out. Time bucketing is UTC
 (`start_of_today`/`start_of_month`); honouring the user's day-start/timezone is
 US-10.6 (D4).
 
@@ -2912,8 +2912,7 @@ period toggle, and answer-button/state histograms from `view.stats`.
 
 **Status — core + server done (2026-12); shell pending.** `GET /stats/intervals
 and the core surface are implemented and tested. Rendering the interval/stability
-panels is part of the Stats-screen shell carve-out
-(`docs/client/CARVEOUT_STATS.md`).
+panels is part of the Stats-screen shell carve-out.
 
 #### US-10.3 — Retention (actual, approximate) + retention over time
 
@@ -2930,7 +2929,7 @@ panels is part of the Stats-screen shell carve-out
       `retention_requested_emits_get`/`retention_result_populates_view`.)*
 - [x] (True/predicted retention is **out of scope here** — US-10.11.)
 
-**Status — core + server done; shell pending** (`CARVEOUT_STATS.md`).
+**Status — core + server done; shell pending**.
 
 #### US-10.4 — Subject filters (deck / note type / tag) on the stats
 
@@ -2948,7 +2947,7 @@ panels is part of the Stats-screen shell carve-out
       `StatsRequested`; `stats_filter_by_deck_note_type_and_tag` +
       `stats_requested_with_filter_emits_query`.)* Arbitrary `search` stays out.
 
-**Status — core + server done; shell pending** (`CARVEOUT_STATS.md`).
+**Status — core + server done; shell pending**.
 
 #### US-10.5 — Hourly breakdown, calendar-heatmap data, longest streak
 
@@ -2965,7 +2964,7 @@ streak,
       → `view.activity`; `activity_reports_hourly_daily_and_streaks` +
       `activity_requested_emits_get`/`activity_result_populates_view`.)*
 
-**Status — core + server done; shell pending** (`CARVEOUT_STATS.md`).
+**Status — core + server done; shell pending**.
 
 #### US-10.6 — Timezone-correct bucketing + sessions/streak formalization
 
@@ -3002,7 +3001,7 @@ attention signals,
       `attention` on `StudentDetail`.)*
 - [x] Core + shell extend `student_detail`; tests per criterion. *(core
       `StudentDetailView` extended; `student_detail_includes_breakdowns_and_attention`.)*
-      Shell rendering pending (`CARVEOUT_DASHBOARD.md`).
+      Shell rendering pending.
 
 #### US-10.8 — Per-class + school dashboard (extend v1 `dashboard`)
 
@@ -3019,7 +3018,7 @@ anomalies,
       `student_state_distribution`, `deck_coverage`, `anomaly`.)*
 - [x] Core + shell; tests per criterion. *(core `ClassAnalyticsView` extended;
       `class_analytics_includes_series_states_and_coverage`.)* Shell rendering
-      pending (`CARVEOUT_DASHBOARD.md`).
+      pending.
 
 #### US-10.9 — Per-card difficulty + cohort retention
 
@@ -3035,7 +3034,7 @@ anomalies,
 - [x] Core + shell; tests per criterion. *(`CardDifficultyRequested` →
       `view.card_difficulty`; `card_difficulty_ranks_cards_for_owner`,
       `card_difficulty_forbidden_for_non_owner` + core tests.)* Shell rendering
-      pending (`CARVEOUT_STATS.md`).
+      pending.
 
 #### US-10.10 — Export (CSV)
 
@@ -3068,7 +3067,6 @@ surface that consumes its forecast model.
 stacked by card state, with a cumulative running-total area and the fact rows —
 **so that** I can see how my study volume and time accumulate over time.
 
-Carve-out: [`docs/client/CARVEOUT_REVIEW_COUNTS.md`](../client/CARVEOUT_REVIEW_COUNTS.md).
 Replaces the current "Reviews by state" histogram.
 
 **Acceptance criteria**
@@ -3096,7 +3094,6 @@ Replaces the current "Reviews by state" histogram.
 review totals and % correct — **so that** I can see when and how accurately I
 study across the day.
 
-Carve-out: [`docs/client/CARVEOUT_HOURLY_BREAKDOWN.md`](../client/CARVEOUT_HOURLY_BREAKDOWN.md).
 Replaces the current blended "Activity" card (streaks dropped for now; the
 Calendar/heatmap card is a later story).
 
@@ -3123,7 +3120,6 @@ for Today/Yesterday/Last week/Last month/Last year, split by card age — **so
 that** I can see how well I recall cards I had actually learned (interval ≥ 1
 day).
 
-Carve-out: [`docs/client/CARVEOUT_RETENTION_TABLE.md`](../client/CARVEOUT_RETENTION_TABLE.md).
 Replaces the current approximate "Retention" line chart; the old
 `GET /stats/retention` (`rating >= 3` series) is left intact.
 
@@ -3151,7 +3147,6 @@ Replaces the current approximate "Retention" line chart; the old
 optional backlog view) and my expected daily workload — **so that** I can see my
 upcoming review load.
 
-Carve-out: [`docs/client/CARVEOUT_FUTURE_DUE.md`](../client/CARVEOUT_FUTURE_DUE.md).
 Fills the empty **Future due** placeholder card.
 
 **Acceptance criteria**
@@ -3177,7 +3172,6 @@ Fills the empty **Future due** placeholder card.
 **I want** Anki's **Added** graph — how many cards were added per time bucket,
 with a running total — **so that** I can see my collection's growth over time.
 
-Carve-out: [`docs/client/CARVEOUT_ADDED.md`](../client/CARVEOUT_ADDED.md).
 Fills the empty **Added** placeholder card.
 
 **Acceptance criteria**
@@ -3203,7 +3197,6 @@ Fills the empty **Added** placeholder card.
 FSRS recall probability, plus my average and estimated total knowledge — **so
 that** I can see how well my learned cards are holding up right now.
 
-Carve-out: [`docs/client/CARVEOUT_RETRIEVABILITY.md`](../client/CARVEOUT_RETRIEVABILITY.md).
 Fills the empty **Card retrievability** placeholder. (Today needs no core work —
 shell composes it; Ease is out of scope, SM-2-only.)
 
