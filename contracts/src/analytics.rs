@@ -213,6 +213,12 @@ pub struct StateReviewCounts {
 
 /// Current card-state counts for the caller (Anki's "Card Counts" box). This is
 /// the *current* scheduling state, **not** scoped to the period.
+///
+/// The seven buckets `new_count`, `learning`, `relearning`, `young`, `mature`,
+/// `suspended`, `buried` are **mutually exclusive** (precedence: suspended >
+/// buried > state) and sum to `total` (Anki semantics). `review` is derived as
+/// `young + mature` and kept for existing consumers; it is **not** part of the
+/// exclusive sum.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CardStateCounts {
@@ -220,6 +226,10 @@ pub struct CardStateCounts {
     pub learning: i64,
     pub review: i64,
     pub relearning: i64,
+    /// Review cards whose interval is below the mature threshold (Anki: < 21d).
+    pub young: i64,
+    /// Review cards whose interval is at/above the mature threshold (Anki: ≥ 21d).
+    pub mature: i64,
     pub suspended: i64,
     pub buried: i64,
     pub total: i64,

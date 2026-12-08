@@ -122,7 +122,8 @@ async fn stats_histograms_bucket_by_rating_and_state() {
 }
 
 /// Card-state counts reflect the caller's *current* scheduling state (not the
-/// period), including suspended and buried.
+/// period). Buckets are mutually exclusive (Anki semantics): a suspended review
+/// card is counted only as `suspended`.
 #[tokio::test]
 async fn stats_card_state_counts_reflect_current_state() {
     let _guard = common::db_guard().await;
@@ -133,7 +134,8 @@ async fn stats_card_state_counts_reflect_current_state() {
     seed_studiable_card(&app, uid, "learning", 0, 1, 0).await;
     let review_card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
 
-    // Suspend the review card so it also counts under `suspended`.
+    // Suspending the review card makes it count *only* as suspended (exclusive
+    // buckets), not as review/young.
     sqlx::query("UPDATE student_card_states SET suspended = TRUE WHERE card_id = $1")
         .bind(review_card)
         .execute(&app.db)
@@ -145,11 +147,99 @@ async fn stats_card_state_counts_reflect_current_state() {
     let cc = &body["card_counts"];
     assert_eq!(cc["new_count"].as_i64(), Some(1));
     assert_eq!(cc["learning"].as_i64(), Some(1));
-    assert_eq!(cc["review"].as_i64(), Some(1));
+    assert_eq!(cc["review"].as_i64(), Some(0));
+    assert_eq!(cc["young"].as_i64(), Some(0));
+    assert_eq!(cc["mature"].as_i64(), Some(0));
     assert_eq!(cc["relearning"].as_i64(), Some(0));
     assert_eq!(cc["suspended"].as_i64(), Some(1));
     assert_eq!(cc["buried"].as_i64(), Some(0));
     assert_eq!(cc["total"].as_i64(), Some(3));
+}
+
+/// US-10.x — review cards split into young (< 21 days) and mature (≥ 21 days),
+/// and `review` equals `young + mature`.
+#[tokio::test]
+async fn card_counts_split_review_into_young_mature() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+
+    let young = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+    let mature = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    // Give them current intervals: 5 days (young) and 30 days (mature).
+    sqlx::query(
+        "UPDATE student_card_states SET last_reviewed_at = now() - make_interval(days => $2), due_at = now() WHERE card_id = $1",
+    )
+    .bind(young)
+    .bind(5_i32)
+    .execute(&app.db)
+    .await
+    .expect("set young interval");
+    sqlx::query(
+        "UPDATE student_card_states SET last_reviewed_at = now() - make_interval(days => $2), due_at = now() WHERE card_id = $1",
+    )
+    .bind(mature)
+    .bind(30_i32)
+    .execute(&app.db)
+    .await
+    .expect("set mature interval");
+
+    let (status, body) = get(&app, "/stats?period=all", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cc = &body["card_counts"];
+    assert_eq!(cc["young"].as_i64(), Some(1), "{body}");
+    assert_eq!(cc["mature"].as_i64(), Some(1), "{body}");
+    assert_eq!(cc["review"].as_i64(), Some(2), "review == young + mature");
+}
+
+/// US-10.x — buckets are mutually exclusive (suspended > buried > state) and the
+/// seven buckets sum to `total`.
+#[tokio::test]
+async fn card_counts_buckets_are_exclusive_and_sum_to_total() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+
+    seed_studiable_card(&app, uid, "new", 0, 0, 0).await;
+    seed_studiable_card(&app, uid, "learning", 0, 1, 0).await;
+    let young = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+    let suspended = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+    let buried = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    sqlx::query("UPDATE student_card_states SET last_reviewed_at = now() - make_interval(days => 5), due_at = now() WHERE card_id = $1")
+        .bind(young)
+        .execute(&app.db)
+        .await
+        .expect("set young interval");
+    sqlx::query("UPDATE student_card_states SET suspended = TRUE WHERE card_id = $1")
+        .bind(suspended)
+        .execute(&app.db)
+        .await
+        .expect("suspend card");
+    sqlx::query("UPDATE student_card_states SET buried_at = now(), bury_reason = 'user' WHERE card_id = $1")
+        .bind(buried)
+        .execute(&app.db)
+        .await
+        .expect("bury card");
+
+    let (status, body) = get(&app, "/stats?period=all", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cc = &body["card_counts"];
+    assert_eq!(cc["new_count"].as_i64(), Some(1), "{body}");
+    assert_eq!(cc["learning"].as_i64(), Some(1), "{body}");
+    assert_eq!(cc["young"].as_i64(), Some(1), "{body}");
+    assert_eq!(cc["mature"].as_i64(), Some(0), "{body}");
+    assert_eq!(cc["suspended"].as_i64(), Some(1), "{body}");
+    assert_eq!(cc["buried"].as_i64(), Some(1), "{body}");
+    assert_eq!(cc["total"].as_i64(), Some(5), "{body}");
+
+    // The seven exclusive buckets sum to total.
+    let sum = ["new_count", "learning", "relearning", "young", "mature", "suspended", "buried"]
+        .iter()
+        .map(|k| cc[k].as_i64().unwrap())
+        .sum::<i64>();
+    assert_eq!(sum, cc["total"].as_i64().unwrap(), "buckets must sum to total");
 }
 
 /// An unknown `period` is a 400.

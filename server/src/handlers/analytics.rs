@@ -78,8 +78,9 @@ struct ClassDayRow {
 struct StateDistRow {
     new_count: i64,
     learning_count: i64,
-    review_count: i64,
     relearning_count: i64,
+    young_count: i64,
+    mature_count: i64,
     suspended_count: i64,
     buried_count: i64,
     total_count: i64,
@@ -601,12 +602,15 @@ async fn class_state_distribution(
     let r = sqlx::query_as::<_, StateDistRow>(
         r#"
         SELECT
-            COUNT(*) FILTER (WHERE scs.state = 'new') AS new_count,
-            COUNT(*) FILTER (WHERE scs.state = 'learning') AS learning_count,
-            COUNT(*) FILTER (WHERE scs.state = 'review') AS review_count,
-            COUNT(*) FILTER (WHERE scs.state = 'relearning') AS relearning_count,
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'new') AS new_count,
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'learning') AS learning_count,
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'relearning') AS relearning_count,
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'review'
+                AND COALESCE(ROUND(EXTRACT(EPOCH FROM (scs.due_at - scs.last_reviewed_at)) / 86400.0), 0) < 21) AS young_count,
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'review'
+                AND COALESCE(ROUND(EXTRACT(EPOCH FROM (scs.due_at - scs.last_reviewed_at)) / 86400.0), 0) >= 21) AS mature_count,
             COUNT(*) FILTER (WHERE scs.suspended) AS suspended_count,
-            COUNT(*) FILTER (WHERE scs.buried_at IS NOT NULL) AS buried_count,
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NOT NULL) AS buried_count,
             COUNT(*) AS total_count
         FROM student_card_states scs
         JOIN class_members cm ON cm.user_id = scs.student_id AND cm.class_id = $1
@@ -620,8 +624,10 @@ async fn class_state_distribution(
     Ok(CardStateCounts {
         new_count: r.new_count,
         learning: r.learning_count,
-        review: r.review_count,
+        review: r.young_count + r.mature_count,
         relearning: r.relearning_count,
+        young: r.young_count,
+        mature: r.mature_count,
         suspended: r.suspended_count,
         buried: r.buried_count,
         total: r.total_count,

@@ -58,8 +58,9 @@ struct StateRow {
 struct CardCountRow {
     new_count: i64,
     learning_count: i64,
-    review_count: i64,
     relearning_count: i64,
+    young_count: i64,
+    mature_count: i64,
     suspended_count: i64,
     buried_count: i64,
     total_count: i64,
@@ -298,12 +299,15 @@ pub async fn stats(
 
     let counts: CardCountRow = sqlx::query_as(&format!(
         "SELECT \
-            COUNT(*) FILTER (WHERE scs.state = 'new') AS new_count, \
-            COUNT(*) FILTER (WHERE scs.state = 'learning') AS learning_count, \
-            COUNT(*) FILTER (WHERE scs.state = 'review') AS review_count, \
-            COUNT(*) FILTER (WHERE scs.state = 'relearning') AS relearning_count, \
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'new') AS new_count, \
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'learning') AS learning_count, \
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'relearning') AS relearning_count, \
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'review' \
+                AND COALESCE(ROUND(EXTRACT(EPOCH FROM (scs.due_at - scs.last_reviewed_at)) / 86400.0), 0) < 21) AS young_count, \
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'review' \
+                AND COALESCE(ROUND(EXTRACT(EPOCH FROM (scs.due_at - scs.last_reviewed_at)) / 86400.0), 0) >= 21) AS mature_count, \
             COUNT(*) FILTER (WHERE scs.suspended) AS suspended_count, \
-            COUNT(*) FILTER (WHERE scs.buried_at IS NOT NULL) AS buried_count, \
+            COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NOT NULL) AS buried_count, \
             COUNT(*) AS total_count \
          {}",
         CARD_SCOPE
@@ -326,8 +330,10 @@ pub async fn stats(
         card_counts: CardStateCounts {
             new_count: counts.new_count,
             learning: counts.learning_count,
-            review: counts.review_count,
+            review: counts.young_count + counts.mature_count,
             relearning: counts.relearning_count,
+            young: counts.young_count,
+            mature: counts.mature_count,
             suspended: counts.suspended_count,
             buried: counts.buried_count,
             total: counts.total_count,
