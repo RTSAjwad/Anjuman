@@ -459,6 +459,34 @@ pub struct RetentionTable {
 }
 
 // ---------------------------------------------------------------------------
+// Future due (US-10.15)
+// ---------------------------------------------------------------------------
+
+/// One day bucket of Anki's "Future due" graph: a relative day and the number
+/// of cards due. `day` is negative for overdue (backlog), `0` = today,
+/// `1` = tomorrow, etc.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct FutureDueDay {
+    pub day: i64,
+    pub count: i64,
+}
+
+/// Anki's "Future due" data: a **sparse** per-day due map (only non-empty days,
+/// ascending by `day`), whether any cards are overdue (`have_backlog`), and the
+/// expected daily load (`Σ 1 / max(interval_days, 1)`, truncated). New and
+/// suspended cards are excluded; buried cards due today-or-earlier are
+/// excluded. The shell bins the full map client-side, so no range/filter is
+/// applied here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct FutureDueStats {
+    pub due: Vec<FutureDueDay>,
+    pub have_backlog: bool,
+    pub daily_load: i64,
+}
+
+// ---------------------------------------------------------------------------
 // Activity (US-10.5)
 // ---------------------------------------------------------------------------
 

@@ -782,3 +782,143 @@ async fn retention_table_young_mature_boundary_at_21() {
     assert_pf(&body, "young", "today", 1, 0);
     assert_pf(&body, "mature", "today", 1, 0);
 }
+
+// ---------------------------------------------------------------------------
+// Anki "Future due" graph (US-10.15)
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+async fn set_card_schedule(
+    app: &common::TestApp,
+    student_id: i64,
+    card_id: i64,
+    due_at: Option<chrono::DateTime<Utc>>,
+    last_reviewed_at: Option<chrono::DateTime<Utc>>,
+    suspended: bool,
+    buried_at: Option<chrono::DateTime<Utc>>,
+) {
+    sqlx::query(
+        "UPDATE student_card_states SET due_at = $3, last_reviewed_at = $4, suspended = $5, buried_at = $6 \
+         WHERE student_id = $1 AND card_id = $2",
+    )
+    .bind(student_id)
+    .bind(card_id)
+    .bind(due_at)
+    .bind(last_reviewed_at)
+    .bind(suspended)
+    .bind(buried_at)
+    .execute(&app.db)
+    .await
+    .expect("set card schedule");
+}
+
+fn due_count(body: &Value, day: i64) -> i64 {
+    body["due"]
+        .as_array()
+        .expect("due")
+        .iter()
+        .find(|d| d["day"].as_i64() == Some(day))
+        .and_then(|d| d["count"].as_i64())
+        .unwrap_or(0)
+}
+
+/// Day mapping (today=0, tomorrow=1, past negative), exclusions (new,
+/// suspended, buried-due-today; buried-future kept), `have_backlog`, and
+/// `daily_load` (Σ 1/interval).
+#[tokio::test]
+async fn future_due_maps_days_excludes_and_daily_load() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let now = Utc::now();
+
+    let c_today = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let c_tomorrow = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let c_backlog = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let c_load_a = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let c_load_b = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let c_buried_future = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let c_buried_today = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let c_suspended = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let c_new = seed_studiable_card(&app, uid, "new", 0, 0, 0).await;
+
+    set_card_schedule(&app, uid, c_today, Some(now), None, false, None).await;
+    set_card_schedule(
+        &app,
+        uid,
+        c_tomorrow,
+        Some(now + chrono::Duration::days(1)),
+        None,
+        false,
+        None,
+    )
+    .await;
+    set_card_schedule(
+        &app,
+        uid,
+        c_backlog,
+        Some(now - chrono::Duration::days(2)),
+        None,
+        false,
+        None,
+    )
+    .await;
+
+    // Two cards with a 2-day interval → daily_load 0.5 + 0.5 = 1.
+    set_card_schedule(
+        &app,
+        uid,
+        c_load_a,
+        Some(now + chrono::Duration::days(2)),
+        Some(now),
+        false,
+        None,
+    )
+    .await;
+    set_card_schedule(
+        &app,
+        uid,
+        c_load_b,
+        Some(now + chrono::Duration::days(2)),
+        Some(now),
+        false,
+        None,
+    )
+    .await;
+
+    // Buried due-future is kept; buried due-today is excluded.
+    set_card_schedule(
+        &app,
+        uid,
+        c_buried_future,
+        Some(now + chrono::Duration::days(5)),
+        None,
+        false,
+        Some(now),
+    )
+    .await;
+    set_card_schedule(&app, uid, c_buried_today, Some(now), None, false, Some(now)).await;
+
+    // Suspended and new are excluded.
+    set_card_schedule(&app, uid, c_suspended, Some(now), None, true, None).await;
+    set_card_schedule(&app, uid, c_new, Some(now), None, false, None).await;
+
+    let (status, body) = get(&app, "/stats/future-due", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(due_count(&body, -2), 1, "{body}");
+    assert_eq!(due_count(&body, 0), 1, "{body}");
+    assert_eq!(due_count(&body, 1), 1, "{body}");
+    assert_eq!(due_count(&body, 2), 2, "{body}");
+    assert_eq!(due_count(&body, 5), 1, "{body}");
+    assert_eq!(body["have_backlog"].as_bool(), Some(true), "{body}");
+    assert_eq!(body["daily_load"].as_i64(), Some(1), "{body}");
+
+    let days: Vec<i64> = body["due"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["day"].as_i64().unwrap())
+        .collect();
+    assert_eq!(days, vec![-2, 0, 1, 2, 5], "{body}");
+}

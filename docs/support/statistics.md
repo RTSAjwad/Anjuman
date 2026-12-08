@@ -88,6 +88,7 @@ v1 endpoints are either extended or superseded (see §6 decisions).
 | US-10.12 | `GET /stats/review-counts?period=` (per-day by state) | ✅ core+server |
 | US-10.13 | `GET /stats/hours?period=` (hourly totals + % correct) | ✅ core+server |
 | US-10.14 | `GET /stats/retention-table` (Anki true-retention table, Young/Mature/All) | ✅ core+server |
+| US-10.15 | `GET /stats/future-due` (per-day due map + backlog + daily load) | ✅ core+server |
 
 Shell rendering for all of the above is consolidated in
 [`docs/client/CARVEOUT_STATS.md`](../client/CARVEOUT_STATS.md) and
@@ -202,6 +203,15 @@ Time) and, for some boxes, **chart mode**. Both are reproduced.
 | True-retention table (pass ÷ (pass+fail), interval ≥ 1 day) by age × window | ✅ | `GET /stats/retention-table` — pass = `rating > 1`, young < 21d / mature ≥ 21d, cumulative Today…Last year windows (US-10.14) |
 | True retention (FSRS-predicted vs actual) | ❌ | **deferred** with US-2.18b (memory-state reconstruction) |
 | Retention forecast (predicted % → target) | ❌ | **deferred** with US-2.18b (locked decision 2026-12) |
+
+### 4.7 Future due
+
+| Metric | Status | Notes |
+|---|---|---|
+| Future due per day (sparse day→count map) | ✅ | `GET /stats/future-due` — non-new, non-suspended cards by relative due day, excludes buried-due-today; `day_start_hour` + tz (US-10.15). Shell bins client-side. |
+| Backlog (overdue) flag | ✅ | `have_backlog` |
+| Expected daily load | ✅ | `daily_load = Σ 1 / max(interval, 1)` |
+| Simulated future new-card introduction | ⚪ | not in Anki either (only existing cards counted) |
 
 ### 4.7 Forecast / future due
 

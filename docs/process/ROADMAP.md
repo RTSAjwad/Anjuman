@@ -3144,6 +3144,33 @@ Replaces the current approximate "Retention" line chart; the old
 > **Deferred.** Deck/note-type/tag filtering on this card; predicted/forecast
 > retention (US-10.11).
 
+#### US-10.15 — *Future due* graph: per-day due counts + backlog + daily load
+
+**As** a signed-in user,
+**I want** Anki's **Future due** graph — how many cards are due each day (with an
+optional backlog view) and my expected daily workload — **so that** I can see my
+upcoming review load.
+
+Carve-out: [`docs/client/CARVEOUT_FUTURE_DUE.md`](../client/CARVEOUT_FUTURE_DUE.md).
+Fills the empty **Future due** placeholder card.
+
+**Acceptance criteria**
+
+- [x] `GET /stats/future-due` returns `FutureDueStats { due, have_backlog,
+      daily_load }` — `due` a sparse ascending `Vec<{ day, count }>` (`0` =
+      today, `1` = tomorrow, negative = overdue); excludes `new`, suspended, and
+      buried-due-today-or-earlier cards; `daily_load = Σ 1 / max(interval, 1)`.
+      Day boundaries respect `day_start_hour` + timezone. No query params. *(core
+      `FutureDueRequested` → `view.future_due_stats`.)*
+- [ ] Shell renders the bar+area chart, 1M/3M/1Y/All ranges, the backlog toggle,
+      per-bar tooltip, and the Total/Average/Due tomorrow/Daily load footer
+      (all client-side over the full map — no refetch).
+- [x] Each criterion has a `server/tests/` (or `shared` `CruxCore`) test named
+      after it.
+
+> **Deferred.** Deck/note-type/tag filtering on this card; future-new-card
+> simulation (matches Anki — only existing cards are counted).
+
 ### Definition of done (stage 10)
 
 - Every story: `cargo build` + `cargo test` green in the affected workspace; a

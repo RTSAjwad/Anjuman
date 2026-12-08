@@ -23,9 +23,10 @@ use std::str::FromStr;
 
 use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, CardStateCounts,
-    DayCount, ExportResponse, HourBucket, HourCount, HourlyStats, IntervalStats, RetentionPoint,
-    RetentionRow, RetentionStats, RetentionTable, ReviewCountDay, ReviewCounts, StatBucket,
-    StatsBundle, StatsPeriod, StatsPeriodSummary, StatsSummary, StateReviewCounts, TrendPoint,
+    DayCount, ExportResponse, FutureDueDay, FutureDueStats, HourBucket, HourCount, HourlyStats,
+    IntervalStats, RetentionPoint, RetentionRow, RetentionStats, RetentionTable, ReviewCountDay,
+    ReviewCounts, StatBucket, StatsBundle, StatsPeriod, StatsPeriodSummary, StatsSummary,
+    StateReviewCounts, TrendPoint,
 };
 
 use crate::{auth::AuthUser, state::AppState};
@@ -692,6 +693,83 @@ pub async fn retention_table(
         young,
         mature,
         all,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Future due (US-10.15)
+// ---------------------------------------------------------------------------
+
+/// One day bucket of the future-due map.
+#[derive(FromRow)]
+struct FutureDueDayRow {
+    day: i32,
+    count: i64,
+}
+
+/// `GET /stats/future-due` — Anki's "Future due" graph: a sparse per-day count
+/// of non-new, non-suspended cards by relative due day (`0` = today, `1` =
+/// tomorrow, negative = overdue). Buried cards due today-or-earlier are
+/// excluded. Also returns `have_backlog` (any overdue) and `daily_load`
+/// (`Σ 1 / max(interval days, 1)`). Day boundaries respect the user's
+/// `day_start_hour` + timezone.
+pub async fn future_due(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<FutureDueStats>, (StatusCode, &'static str)> {
+    let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+
+    let day_rows: Vec<FutureDueDayRow> = sqlx::query_as(
+        "SELECT \
+            (DATE_TRUNC('day', (s.due_at AT TIME ZONE $2) - make_interval(hours => $3))::date \
+             - DATE_TRUNC('day', (NOW() AT TIME ZONE $2) - make_interval(hours => $3))::date) AS day, \
+            COUNT(*) AS count \
+         FROM student_card_states s \
+         WHERE s.student_id = $1 \
+           AND s.state <> 'new' \
+           AND s.suspended = FALSE \
+           AND s.due_at IS NOT NULL \
+           AND NOT (s.buried_at IS NOT NULL \
+                    AND DATE_TRUNC('day', (s.due_at AT TIME ZONE $2) - make_interval(hours => $3)) \
+                      <= DATE_TRUNC('day', (NOW() AT TIME ZONE $2) - make_interval(hours => $3))) \
+         GROUP BY day \
+         ORDER BY day",
+    )
+    .bind(claims.sub)
+    .bind(&tz_str)
+    .bind(hour as i32)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    let due: Vec<FutureDueDay> = day_rows
+        .into_iter()
+        .map(|r| FutureDueDay {
+            day: r.day as i64,
+            count: r.count,
+        })
+        .collect();
+    let have_backlog = due.iter().any(|d| d.day < 0);
+
+    // Expected cards/day: sum of 1 / max(interval days, 1) over review cards,
+    // using the same interval definition as the Intervals distribution.
+    let daily_load: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(ROUND(SUM( \
+            1.0 / GREATEST(EXTRACT(EPOCH FROM (due_at - last_reviewed_at)) / 86400.0, 1) \
+         )), 0)::bigint \
+         FROM student_card_states \
+         WHERE student_id = $1 AND state <> 'new' AND suspended = FALSE \
+           AND due_at IS NOT NULL AND last_reviewed_at IS NOT NULL",
+    )
+    .bind(claims.sub)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    Ok(Json(FutureDueStats {
+        due,
+        have_backlog,
+        daily_load,
     }))
 }
 
