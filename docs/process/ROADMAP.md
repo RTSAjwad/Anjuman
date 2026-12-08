@@ -3063,6 +3063,62 @@ surface that consumes its forecast model.
 
 ---
 
+## 11. Testing — Playwright browser E2E   `[~]`
+
+Browser-level smoke/E2E testing for the React web shell. The shell is a
+client-rendered SPA whose logic runs in WASM, so HTTP-only checks can't exercise
+it — the tests drive a **real headless Chromium** and assert on the rendered DOM,
+console errors, and network failures.
+
+### What exists (harness landed)
+
+- `client/shells/react/playwright.config.ts` — headless Chromium, screenshots,
+  trace-on-failure, a `globalSetup` warmup, and `CHROMIUM_PATH` support.
+- `client/shells/react/e2e/smoke.spec.ts` — logs in with the dev seed accounts
+  and exercises the Stats tab (period toggle), the Dashboard + class drilldown,
+  and the deck **Manage** dialog; the student spec asserts the Dashboard nav is
+  gated. Fails on any uncaught JS/WASM error, `console.error`, or API `5xx`.
+- `client/shells/react/e2e/global-setup.ts` — warms Vite so the first-load
+  re-optimize reload doesn't surface as a transient module-fetch error.
+- `client/shells/react/e2e/run-smoke.sh` — one command: start the stack, wait for
+  readiness, run the tests, tear down.
+- `package.json` scripts `test:e2e` / `test:e2e:install`.
+- **NixOS note:** the Playwright-downloaded Chromium can't run (generic-linux
+  linker); set `CHROMIUM_PATH` to a Nix chromium
+  (`nix build nixpkgs#chromium` → `bin/chromium`).
+
+### Stories
+
+#### US-11.1 — Browser smoke harness  `[x]`
+
+- [x] Playwright config + seed-login helpers + screenshots + error/5xx capture.
+- [x] Stats / Dashboard / deck-Manage smoke; student nav gating verified.
+
+#### US-11.2 — Expand surface coverage  `[ ]`
+
+- [ ] Browser Card/Note tables (filter/sort/actions), the study loop, the
+      note-type editor, the tag tree, and classes CRUD + roster.
+- [ ] One spec per surface, each asserting no console errors / API 5xx.
+
+#### US-11.3 — CI integration  `[ ]`
+
+- [ ] Run `run-smoke.sh` in CI (or a Nix dev-shell job) against the stack; upload
+      screenshots/trace artifacts on failure.
+- [ ] Consider adding a Nix-provided Chromium to the client dev shell so the
+      manual `CHROMIUM_PATH` / download step is unnecessary.
+
+#### US-11.4 — Later: visual regression + accessibility  `[ ]` (optional)
+
+- [ ] Snapshot diffing for key screens; optional accessibility (axe) checks.
+
+### Definition of done (stage 11)
+
+- Reproducible from a clean checkout: `pnpm run test:e2e:install` then
+  `bash e2e/run-smoke.sh`.
+- Each spec fails on a console/WASM error or API `5xx` and captures a screenshot.
+
+---
+
 ## Notes
 
 - **Ordering rationale:** task 1 is invisible-but-risky infrastructure (no API
