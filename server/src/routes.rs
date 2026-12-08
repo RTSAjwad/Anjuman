@@ -116,6 +116,7 @@ pub fn router(state: AppState) -> Router {
         .route("/stats/hours", get(stats::hours))
         .route("/stats/intervals", get(stats::intervals))
         .route("/stats/retention", get(stats::retention))
+        .route("/stats/retention-table", get(stats::retention_table))
         .route("/stats/activity", get(stats::activity))
         .route("/stats/export", get(stats::export))
         .route("/analytics/cards", get(analytics::card_difficulty))

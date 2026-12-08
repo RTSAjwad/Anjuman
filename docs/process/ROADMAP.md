@@ -3115,6 +3115,35 @@ Calendar/heatmap card is a later story).
 > **Deferred.** Calendar/heatmap card (later), streaks (until the Calendar card),
 > and deck/note-type/tag filtering on this card.
 
+#### US-10.14 — *Retention* table: true retention by age (Young/Mature/All)
+
+**As** a signed-in user,
+**I want** Anki's **True Retention** table — Pass/Fail counts and a retention %
+for Today/Yesterday/Last week/Last month/Last year, split by card age — **so
+that** I can see how well I recall cards I had actually learned (interval ≥ 1
+day).
+
+Carve-out: [`docs/client/CARVEOUT_RETENTION_TABLE.md`](../client/CARVEOUT_RETENTION_TABLE.md).
+Replaces the current approximate "Retention" line chart; the old
+`GET /stats/retention` (`rating >= 3` series) is left intact.
+
+**Acceptance criteria**
+
+- [x] `GET /stats/retention-table` returns `RetentionTable { young, mature, all }`
+      — each a dense 5-row `Vec<RetentionRow { period, pass, fail }>` (fixed order
+      `today → yesterday → last_week → last_month → last_year`). True retention:
+      `pass = rating > 1`, `fail = rating = 1`; **only** reviews with
+      `interval_before >= 1`; young `< 21`d, mature `>= 21`d. Windows are
+      **cumulative** local study-day ranges. All three modes in one payload. *(core
+      `RetentionTableRequested` → `view.retention_table`.)*
+- [ ] Shell renders the table with Young/Mature/All pills (client-side, no
+      refetch), `N/A` on empty buckets, the `?` help popover, and the caption.
+- [x] Each criterion has a `server/tests/` (or `shared` `CruxCore`) test named
+      after it.
+
+> **Deferred.** Deck/note-type/tag filtering on this card; predicted/forecast
+> retention (US-10.11).
+
 ### Definition of done (stage 10)
 
 - Every story: `cargo build` + `cargo test` green in the affected workspace; a

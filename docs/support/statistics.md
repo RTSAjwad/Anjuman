@@ -87,6 +87,7 @@ v1 endpoints are either extended or superseded (see §6 decisions).
 | US-10.11 | retention forecast / true retention / future-due | ⏸ deferred (US-2.18b) |
 | US-10.12 | `GET /stats/review-counts?period=` (per-day by state) | ✅ core+server |
 | US-10.13 | `GET /stats/hours?period=` (hourly totals + % correct) | ✅ core+server |
+| US-10.14 | `GET /stats/retention-table` (Anki true-retention table, Young/Mature/All) | ✅ core+server |
 
 Shell rendering for all of the above is consolidated in
 [`docs/client/CARVEOUT_STATS.md`](../client/CARVEOUT_STATS.md) and
@@ -198,6 +199,7 @@ Time) and, for some boxes, **chart mode**. Both are reproduced.
 | Metric | Status | Notes |
 |---|---|---|
 | Actual retention (good ÷ total) in period | 🟡 | ship as `rating >= 3` share, labelled "approximate" (D1) |
+| True-retention table (pass ÷ (pass+fail), interval ≥ 1 day) by age × window | ✅ | `GET /stats/retention-table` — pass = `rating > 1`, young < 21d / mature ≥ 21d, cumulative Today…Last year windows (US-10.14) |
 | True retention (FSRS-predicted vs actual) | ❌ | **deferred** with US-2.18b (memory-state reconstruction) |
 | Retention forecast (predicted % → target) | ❌ | **deferred** with US-2.18b (locked decision 2026-12) |
 

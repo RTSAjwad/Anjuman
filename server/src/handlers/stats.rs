@@ -24,8 +24,8 @@ use std::str::FromStr;
 use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, CardStateCounts,
     DayCount, ExportResponse, HourBucket, HourCount, HourlyStats, IntervalStats, RetentionPoint,
-    RetentionStats, ReviewCountDay, ReviewCounts, StatBucket, StatsBundle, StatsPeriod,
-    StatsPeriodSummary, StatsSummary, StateReviewCounts, TrendPoint,
+    RetentionRow, RetentionStats, RetentionTable, ReviewCountDay, ReviewCounts, StatBucket,
+    StatsBundle, StatsPeriod, StatsPeriodSummary, StatsSummary, StateReviewCounts, TrendPoint,
 };
 
 use crate::{auth::AuthUser, state::AppState};
@@ -80,7 +80,7 @@ struct TrendRow {
 }
 
 #[derive(FromRow)]
-struct RetentionRow {
+struct RetentionDayRow {
     day: String,
     reviews: i64,
     good: i64,
@@ -540,7 +540,7 @@ pub async fn retention(
     let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
 
     // Entire-history retention, bucketed by local study day.
-    let rows: Vec<RetentionRow> = sqlx::query_as(
+    let rows: Vec<RetentionDayRow> = sqlx::query_as(
         "SELECT \
             to_char(DATE_TRUNC('day', (r.reviewed_at AT TIME ZONE $2) - make_interval(hours => $3)), 'YYYY-MM-DD') AS day, \
             COUNT(*) AS reviews, \
@@ -585,6 +585,117 @@ pub async fn retention(
 }
 
 // ---------------------------------------------------------------------------
+// True-retention table (US-10.14)
+// ---------------------------------------------------------------------------
+
+/// Per-age-day aggregate row for the true-retention table.
+#[derive(FromRow)]
+struct RetentionWindowRow {
+    age_days: i32,
+    is_young: bool,
+    pass: i64,
+    fail: i64,
+}
+
+/// Fixed-order window labels for the true-retention table.
+const RETENTION_PERIODS: [&str; 5] = [
+    "today",
+    "yesterday",
+    "last_week",
+    "last_month",
+    "last_year",
+];
+
+fn empty_retention_rows() -> Vec<RetentionRow> {
+    RETENTION_PERIODS
+        .iter()
+        .map(|p| RetentionRow {
+            period: (*p).to_string(),
+            pass: 0,
+            fail: 0,
+        })
+        .collect()
+}
+
+/// `GET /stats/retention-table` — Anki's *True Retention* table: pass/fail
+/// counts split by card age (`young` < 21d, `mature` ≥ 21d, `all`) over five
+/// **cumulative** local-study-day windows. Pass = `rating > 1`, fail = `rating
+/// = 1`; only reviews with a previous interval ≥ 1 day (`interval_before >= 1`)
+/// are counted. All three modes are returned in one payload so the shell
+/// toggles Young/Mature/All client-side.
+pub async fn retention_table(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<RetentionTable>, (StatusCode, &'static str)> {
+    let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+
+    // Per-age-day aggregates; the five windows are cumulative, so they are
+    // summed in Rust rather than with a mutually-exclusive CASE.
+    let rows: Vec<RetentionWindowRow> = sqlx::query_as(
+        "SELECT \
+            age_days, \
+            is_young, \
+            SUM(CASE WHEN rating > 1 THEN 1 ELSE 0 END) AS pass, \
+            SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END) AS fail \
+         FROM ( \
+            SELECT rating, \
+                   (interval_before < 21) AS is_young, \
+                   (DATE_TRUNC('day', (NOW() AT TIME ZONE $2) - make_interval(hours => $3))::date \
+                    - DATE_TRUNC('day', (reviewed_at AT TIME ZONE $2) - make_interval(hours => $3))::date) AS age_days \
+            FROM reviews \
+            WHERE student_id = $1 AND interval_before >= 1 \
+         ) t \
+         WHERE age_days BETWEEN 0 AND 364 \
+         GROUP BY age_days, is_young",
+    )
+    .bind(claims.sub)
+    .bind(&tz_str)
+    .bind(hour as i32)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    let mut young = empty_retention_rows();
+    let mut mature = empty_retention_rows();
+    let mut all = empty_retention_rows();
+
+    for row in rows {
+        if row.age_days < 0 {
+            continue;
+        }
+        // Cumulative windows, inclusive of today: [today, yesterday, week,
+        // month, year].
+        let membership = [
+            row.age_days == 0,
+            row.age_days == 1,
+            row.age_days <= 6,
+            row.age_days <= 29,
+            row.age_days <= 364,
+        ];
+        for (i, member) in membership.iter().enumerate() {
+            if !*member {
+                continue;
+            }
+            all[i].pass += row.pass;
+            all[i].fail += row.fail;
+            if row.is_young {
+                young[i].pass += row.pass;
+                young[i].fail += row.fail;
+            } else {
+                mature[i].pass += row.pass;
+                mature[i].fail += row.fail;
+            }
+        }
+    }
+
+    Ok(Json(RetentionTable {
+        young,
+        mature,
+        all,
+    }))
+}
+
+// ---------------------------------------------------------------------------
 // Activity (US-10.5)
 // ---------------------------------------------------------------------------
 
@@ -614,7 +725,7 @@ pub async fn activity(
         })
         .collect();
 
-    let daily_rows: Vec<RetentionRow> = sqlx::query_as(
+    let daily_rows: Vec<RetentionDayRow> = sqlx::query_as(
         "SELECT \
             to_char(DATE_TRUNC('day', (r.reviewed_at AT TIME ZONE $2) - make_interval(hours => $3)), 'YYYY-MM-DD') AS day, \
             COUNT(*) AS reviews, \
@@ -705,7 +816,7 @@ pub async fn export(
     let today = today_label(Utc::now(), hour, parse_tz(&tz_str));
     let since = period_start(period, today);
 
-    let rows: Vec<RetentionRow> = sqlx::query_as(
+    let rows: Vec<RetentionDayRow> = sqlx::query_as(
         "SELECT \
             to_char(DATE_TRUNC('day', (r.reviewed_at AT TIME ZONE $2) - make_interval(hours => $3)), 'YYYY-MM-DD') AS day, \
             COUNT(*) AS reviews, \

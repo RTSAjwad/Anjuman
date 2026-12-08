@@ -671,3 +671,114 @@ async fn hours_dense_and_period_windows() {
     let (status, _) = get(&app, "/stats/hours?period=today", &token).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+// ---------------------------------------------------------------------------
+// True-retention table (US-10.14)
+// ---------------------------------------------------------------------------
+
+/// Insert one review `age_days` ago with the given rating and previous interval.
+async fn insert_retention_review(
+    app: &common::TestApp,
+    student_id: i64,
+    card_id: i64,
+    rating: i64,
+    interval_before: Option<i64>,
+    age_days: i64,
+) {
+    let reviewed_at = Utc::now() - chrono::Duration::days(age_days);
+    sqlx::query(
+        "INSERT INTO reviews (student_id, card_id, rating, reviewed_at, state_before, interval_before) \
+         VALUES ($1, $2, $3, $4, 'review', $5)",
+    )
+    .bind(student_id)
+    .bind(card_id)
+    .bind(rating)
+    .bind(reviewed_at)
+    .bind(interval_before)
+    .execute(&app.db)
+    .await
+    .expect("insert retention review");
+}
+
+fn retention_row<'a>(body: &'a Value, mode: &str, period: &str) -> &'a Value {
+    body[mode]
+        .as_array()
+        .unwrap_or_else(|| panic!("{mode} present in {body}"))
+        .iter()
+        .find(|r| r["period"].as_str() == Some(period))
+        .unwrap_or_else(|| panic!("{mode}/{period} present in {body}"))
+}
+
+fn assert_pf(body: &Value, mode: &str, period: &str, pass: i64, fail: i64) {
+    let r = retention_row(body, mode, period);
+    assert_eq!(r["pass"].as_i64(), Some(pass), "{mode}/{period} pass: {body}");
+    assert_eq!(r["fail"].as_i64(), Some(fail), "{mode}/{period} fail: {body}");
+}
+
+/// Pass = rating > 1, fail = rating = 1; only `interval_before >= 1` counts;
+/// windows are cumulative and split by age (< 21 young, >= 21 mature).
+#[tokio::test]
+async fn retention_table_buckets_age_and_windows() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    insert_retention_review(&app, uid, card, 3, Some(5), 0).await; // young pass, today
+    insert_retention_review(&app, uid, card, 1, Some(30), 0).await; // mature fail, today
+    insert_retention_review(&app, uid, card, 4, Some(5), 3).await; // young pass, 3d
+    insert_retention_review(&app, uid, card, 2, Some(30), 3).await; // mature pass, 3d
+    insert_retention_review(&app, uid, card, 1, Some(5), 10).await; // young fail, 10d
+    insert_retention_review(&app, uid, card, 3, Some(30), 100).await; // mature pass, 100d
+    insert_retention_review(&app, uid, card, 3, Some(5), 400).await; // out of range
+    insert_retention_review(&app, uid, card, 3, None, 0).await; // excluded (NULL interval)
+    insert_retention_review(&app, uid, card, 1, Some(0), 0).await; // excluded (interval < 1)
+
+    let (status, body) = get(&app, "/stats/retention-table", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["all"].as_array().unwrap().len(), 5);
+    assert_eq!(body["young"].as_array().unwrap().len(), 5);
+    assert_eq!(body["mature"].as_array().unwrap().len(), 5);
+
+    // All: cumulative windows over both age buckets.
+    assert_pf(&body, "all", "today", 1, 1);
+    assert_pf(&body, "all", "yesterday", 0, 0);
+    assert_pf(&body, "all", "last_week", 3, 1);
+    assert_pf(&body, "all", "last_month", 3, 2);
+    assert_pf(&body, "all", "last_year", 4, 2);
+
+    // Young (< 21 days).
+    assert_pf(&body, "young", "today", 1, 0);
+    assert_pf(&body, "young", "yesterday", 0, 0);
+    assert_pf(&body, "young", "last_week", 2, 0);
+    assert_pf(&body, "young", "last_month", 2, 1);
+    assert_pf(&body, "young", "last_year", 2, 1);
+
+    // Mature (>= 21 days).
+    assert_pf(&body, "mature", "today", 0, 1);
+    assert_pf(&body, "mature", "yesterday", 0, 0);
+    assert_pf(&body, "mature", "last_week", 1, 1);
+    assert_pf(&body, "mature", "last_month", 1, 1);
+    assert_pf(&body, "mature", "last_year", 2, 1);
+}
+
+/// Young/mature boundary at a 21-day previous interval, and the `interval_before
+/// >= 1` scope filter.
+#[tokio::test]
+async fn retention_table_young_mature_boundary_at_21() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    insert_retention_review(&app, uid, card, 3, Some(20), 0).await; // young pass
+    insert_retention_review(&app, uid, card, 3, Some(21), 0).await; // mature pass
+    insert_retention_review(&app, uid, card, 3, Some(0), 0).await; // excluded
+    insert_retention_review(&app, uid, card, 3, None, 0).await; // excluded
+
+    let (status, body) = get(&app, "/stats/retention-table", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_pf(&body, "all", "today", 2, 0);
+    assert_pf(&body, "young", "today", 1, 0);
+    assert_pf(&body, "mature", "today", 1, 0);
+}

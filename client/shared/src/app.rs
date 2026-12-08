@@ -20,9 +20,9 @@ use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, AttentionStudent,
     Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard,
     DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard, ExportResponse, HourBucket,
-    HourCount, HourlyStats, IntervalStats, RetentionPoint, RetentionStats, ReviewCountDay,
-    ReviewCounts, StatBucket, StateReviewCounts, StatsBundle, StatsPeriodSummary, StatsSummary,
-    StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
+    HourCount, HourlyStats, IntervalStats, RetentionPoint, RetentionRow, RetentionStats,
+    RetentionTable, ReviewCountDay, ReviewCounts, StatBucket, StateReviewCounts, StatsBundle,
+    StatsPeriodSummary, StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
@@ -272,6 +272,8 @@ pub struct Model {
     pub interval_stats_error: Option<String>,
     /// The caller's retention stats (from `GET /stats/retention`).
     pub retention_stats: Option<RetentionStats>,
+    /// Anki's true-retention table (from `GET /stats/retention-table`).
+    pub retention_table: Option<RetentionTable>,
     /// The caller's activity stats (from `GET /stats/activity`).
     pub activity: Option<ActivityStats>,
     /// The last CSV export payload (from `GET /stats/export`).
@@ -727,6 +729,8 @@ pub enum Event {
     IntervalsRequested,
     /// Fetch the caller's retention stats (`GET /stats/retention`).
     RetentionRequested,
+    /// Fetch Anki's true-retention table (`GET /stats/retention-table`).
+    RetentionTableRequested,
     /// Fetch the caller's activity stats (`GET /stats/activity`).
     ActivityRequested,
     /// Fetch a CSV export of the caller's daily review series (`GET /stats/export`).
@@ -997,6 +1001,12 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    RetentionTableResult(
+        #[facet(opaque)] crux_http::Result<crux_http::Response<RetentionTable>>,
+    ),
+
+    #[serde(skip)]
+    #[facet(skip)]
     ActivityResult(#[facet(opaque)] crux_http::Result<crux_http::Response<ActivityStats>>),
 
     #[serde(skip)]
@@ -1241,6 +1251,8 @@ pub struct ViewModel {
     pub interval_stats_error: Option<String>,
     /// The caller's retention stats, if loaded.
     pub retention_stats: Option<RetentionStatsView>,
+    /// Anki's true-retention table, if loaded.
+    pub retention_table: Option<RetentionTableView>,
     /// The caller's activity stats, if loaded.
     pub activity: Option<ActivityStatsView>,
     /// The last CSV export payload, if loaded.
@@ -2542,6 +2554,42 @@ impl From<&RetentionStats> for RetentionStatsView {
     }
 }
 
+/// One row of Anki's true-retention table (Facet mirror of `RetentionRow`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct RetentionRowView {
+    pub period: String,
+    pub pass: i64,
+    pub fail: i64,
+}
+
+impl From<&RetentionRow> for RetentionRowView {
+    fn from(r: &RetentionRow) -> Self {
+        RetentionRowView {
+            period: r.period.clone(),
+            pass: r.pass,
+            fail: r.fail,
+        }
+    }
+}
+
+/// Anki's true-retention table (Facet mirror of `RetentionTable`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct RetentionTableView {
+    pub young: Vec<RetentionRowView>,
+    pub mature: Vec<RetentionRowView>,
+    pub all: Vec<RetentionRowView>,
+}
+
+impl From<&RetentionTable> for RetentionTableView {
+    fn from(t: &RetentionTable) -> Self {
+        RetentionTableView {
+            young: t.young.iter().map(RetentionRowView::from).collect(),
+            mature: t.mature.iter().map(RetentionRowView::from).collect(),
+            all: t.all.iter().map(RetentionRowView::from).collect(),
+        }
+    }
+}
+
 /// Reviews in a local hour (Facet mirror of `HourCount`, US-10.5).
 #[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
 pub struct HourCountView {
@@ -3280,6 +3328,7 @@ impl crux_core::App for Anjuman {
                 model.interval_stats = None;
                 model.interval_stats_error = None;
                 model.retention_stats = None;
+                model.retention_table = None;
                 model.activity = None;
                 model.export_data = None;
                 model.card_difficulty = None;
@@ -4452,6 +4501,31 @@ impl crux_core::App for Anjuman {
             }
 
             Event::RetentionResult(Err(e)) => {
+                model.stats_extra_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::RetentionTableRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_extra_error = None;
+                Http::get(format!("{API_URL}/stats/retention-table"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::RetentionTableResult)
+            }
+
+            Event::RetentionTableResult(Ok(mut response)) => {
+                model.retention_table =
+                    Some(response.take_body().expect("retention table has a body"));
+                model.stats_extra_error = None;
+                render::render()
+            }
+
+            Event::RetentionTableResult(Err(e)) => {
                 model.stats_extra_error = Some(e.to_string());
                 render::render()
             }
@@ -5946,6 +6020,7 @@ impl crux_core::App for Anjuman {
                 interval_stats: model.interval_stats.as_ref().map(IntervalStatsView::from),
                 interval_stats_error: model.interval_stats_error.clone(),
                 retention_stats: model.retention_stats.as_ref().map(RetentionStatsView::from),
+                retention_table: model.retention_table.as_ref().map(RetentionTableView::from),
                 activity: model.activity.as_ref().map(ActivityStatsView::from),
                 export_data: model.export_data.as_ref().map(ExportView::from),
                 card_difficulty: model.card_difficulty.as_ref().map(CardDifficultyReportView::from),
@@ -6016,6 +6091,7 @@ impl crux_core::App for Anjuman {
                 interval_stats: None,
                 interval_stats_error: None,
                 retention_stats: None,
+                retention_table: None,
                 activity: None,
                 export_data: None,
                 card_difficulty: None,
@@ -10744,6 +10820,57 @@ mod tests {
         let r = vm.retention_stats.expect("retention_stats");
         assert_eq!(r.overall_retention, 0.82);
         assert_eq!(r.series[0].retention, 0.8);
+    }
+
+    fn retention_table() -> RetentionTable {
+        let rows = |vals: [(i64, i64); 5]| -> Vec<RetentionRow> {
+            ["today", "yesterday", "last_week", "last_month", "last_year"]
+                .iter()
+                .zip(vals)
+                .map(|(p, (pass, fail))| RetentionRow {
+                    period: (*p).to_string(),
+                    pass,
+                    fail,
+                })
+                .collect()
+        };
+        RetentionTable {
+            young: rows([(1, 0), (2, 1), (3, 1), (4, 2), (5, 2)]),
+            mature: rows([(0, 1), (1, 1), (2, 2), (3, 3), (4, 4)]),
+            all: rows([(1, 1), (3, 2), (5, 3), (7, 5), (9, 6)]),
+        }
+    }
+
+    /// `RetentionTableRequested` emits `GET /stats/retention-table`.
+    #[test]
+    fn retention_table_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::RetentionTableRequested, &mut model);
+        match effects.as_slice() {
+            [Effect::Http(req)] => assert_eq!(
+                req.operation.url.as_str(),
+                "http://127.0.0.1:3000/stats/retention-table"
+            ),
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `RetentionTableResult(Ok)` populates `view.retention_table` (dense 5-row
+    /// series for each of young/mature/all).
+    #[test]
+    fn retention_table_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(retention_table()).build();
+        let _ = update(Event::RetentionTableResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let t = vm.retention_table.expect("retention_table");
+        assert_eq!(t.young.len(), 5);
+        assert_eq!(t.mature.len(), 5);
+        assert_eq!(t.all.len(), 5);
+        assert_eq!(t.all[0].period, "today");
+        assert_eq!(t.all[0].pass, 1);
+        assert_eq!(t.all[0].fail, 1);
+        assert_eq!(t.mature[4].period, "last_year");
     }
 
     // --------------------------------------------------------------------

@@ -432,6 +432,33 @@ pub struct RetentionStats {
 }
 
 // ---------------------------------------------------------------------------
+// True-retention table (US-10.14)
+// ---------------------------------------------------------------------------
+
+/// One row of Anki's *True Retention* table — a time window with pass/fail
+/// counts. `pass` = `rating > 1`, `fail` = `rating = 1`, restricted to reviews
+/// of cards whose previous interval was ≥ 1 day (`interval_before >= 1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RetentionRow {
+    /// `"today"` | `"yesterday"` | `"last_week"` | `"last_month"` | `"last_year"`.
+    pub period: String,
+    pub pass: i64,
+    pub fail: i64,
+}
+
+/// Anki's *True Retention* table: dense, fixed-order rows for the three card-age
+/// modes (`young` < 21 days, `mature` ≥ 21 days, `all`). Each `Vec` has exactly
+/// 5 rows in order `today → yesterday → last_week → last_month → last_year`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RetentionTable {
+    pub young: Vec<RetentionRow>,
+    pub mature: Vec<RetentionRow>,
+    pub all: Vec<RetentionRow>,
+}
+
+// ---------------------------------------------------------------------------
 // Activity (US-10.5)
 // ---------------------------------------------------------------------------
 
