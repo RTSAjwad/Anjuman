@@ -23,8 +23,9 @@ use std::str::FromStr;
 
 use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, CardStateCounts,
-    DayCount, ExportResponse, HourCount, IntervalStats, RetentionPoint, RetentionStats, StatBucket,
-    StatsBundle, StatsPeriod, StatsPeriodSummary, StatsSummary, StateReviewCounts, TrendPoint,
+    DayCount, ExportResponse, HourCount, IntervalStats, RetentionPoint, RetentionStats,
+    ReviewCountDay, ReviewCounts, StatBucket, StatsBundle, StatsPeriod, StatsPeriodSummary,
+    StatsSummary, StateReviewCounts, TrendPoint,
 };
 
 use crate::{auth::AuthUser, state::AppState};
@@ -748,6 +749,14 @@ struct BucketRatingRow {
     count: i64,
 }
 
+#[derive(FromRow)]
+struct ReviewCountRow {
+    day: String,
+    bucket: String,
+    count: i64,
+    time_ms: i64,
+}
+
 /// `GET /stats/answer-buttons` — Anki's grouped answer-buttons chart: reviews
 /// within the period cross-tabbed by state bucket (learning/young/mature) ×
 /// button. `new` (first-time) reviews are excluded; relearning folds into
@@ -824,6 +833,120 @@ pub async fn answer_buttons(
     }
 
     Ok(Json(AnswerButtonsStats { period, buckets }))
+}
+
+// ---------------------------------------------------------------------------
+// Review counts (per-day, per-bucket) — Anki's "Reviews" graph
+// ---------------------------------------------------------------------------
+
+/// `GET /stats/review-counts?period=month|threemonths|year` — a dense per-day
+/// series of review counts and time, split by state bucket, for the Anki
+/// "Reviews" graph. No subject filter (decision 2026-12). `new` folds into
+/// `learn`; `relearning` is separate; review cards split at 21 days.
+pub async fn review_counts(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<StatsQuery>,
+) -> Result<Json<ReviewCounts>, (StatusCode, &'static str)> {
+    let period = parse_period(params.period.as_deref())?;
+    let period_days = match period {
+        StatsPeriod::Month => 30,
+        StatsPeriod::ThreeMonths => 90,
+        StatsPeriod::Year => 365,
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "period must be month, threemonths, or year",
+            ))
+        }
+    };
+
+    let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+    let today = today_label(Utc::now(), hour, parse_tz(&tz_str));
+    // Coarse lower bound (a little wider than the exact window); Rust filters by
+    // offset below.
+    let since = start_of_today(today) - Duration::days(period_days + 1);
+
+    let rows: Vec<ReviewCountRow> = sqlx::query_as(
+        "SELECT \
+            to_char(DATE_TRUNC('day', (r.reviewed_at AT TIME ZONE $2) - make_interval(hours => $3)), 'YYYY-MM-DD') AS day, \
+            CASE \
+                WHEN r.state_before IN ('learning', 'new') THEN 'learn' \
+                WHEN r.state_before = 'relearning' THEN 'relearn' \
+                WHEN r.state_before = 'review' AND COALESCE(r.interval_before, 0) < 21 THEN 'young' \
+                ELSE 'mature' \
+            END AS bucket, \
+            COUNT(*) AS count, \
+            CAST(COALESCE(SUM(r.response_time_ms), 0) AS BIGINT) AS time_ms \
+         FROM reviews r \
+         WHERE r.student_id = $1 AND r.reviewed_at >= $4 \
+         GROUP BY day, bucket",
+    )
+    .bind(claims.sub)
+    .bind(&tz_str)
+    .bind(hour as i32)
+    .bind(since)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    // Dense array: offsets -(period_days-1) ..= 0, oldest first.
+    let mut days: Vec<ReviewCountDay> = (0..period_days)
+        .map(|i| ReviewCountDay {
+            day_offset: i - (period_days - 1),
+            ..Default::default()
+        })
+        .collect();
+
+    let mut total_reviews = 0i64;
+    let mut total_time_ms = 0i64;
+    let mut days_studied = 0i64;
+
+    for row in rows {
+        let Ok(day) = chrono::NaiveDate::parse_from_str(&row.day, "%Y-%m-%d") else {
+            continue;
+        };
+        let offset = (day - today).num_days(); // 0 = today, negative = past
+        let idx = offset + (period_days - 1);
+        if idx < 0 || idx >= period_days {
+            continue;
+        }
+        let slot = &mut days[idx as usize];
+        let had = slot.learn + slot.relearn + slot.young + slot.mature;
+        match row.bucket.as_str() {
+            "learn" => {
+                slot.learn += row.count;
+                slot.learn_ms += row.time_ms;
+            }
+            "relearn" => {
+                slot.relearn += row.count;
+                slot.relearn_ms += row.time_ms;
+            }
+            "young" => {
+                slot.young += row.count;
+                slot.young_ms += row.time_ms;
+            }
+            "mature" => {
+                slot.mature += row.count;
+                slot.mature_ms += row.time_ms;
+            }
+            _ => continue,
+        }
+        if had == 0 {
+            days_studied += 1;
+        }
+        total_reviews += row.count;
+        total_time_ms += row.time_ms;
+    }
+
+    Ok(Json(ReviewCounts {
+        period,
+        period_days,
+        days_studied,
+        total_reviews,
+        total_time_ms,
+        days,
+    }))
 }
 
 #[cfg(test)]

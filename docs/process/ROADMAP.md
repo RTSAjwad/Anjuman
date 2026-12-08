@@ -3061,6 +3061,34 @@ which builds the memory-state reconstruction these need. Not scheduled in stage
 10; recorded here so the shape is known. When US-2.18b lands, this becomes the
 surface that consumes its forecast model.
 
+#### US-10.12 — *Reviews* graph: stacked per-state bars + cumulative area
+
+**As** a signed-in user,
+**I want** Anki's **Review Count** graph — per-day review *counts* (or *time*)
+stacked by card state, with a cumulative running-total area and the fact rows —
+**so that** I can see how my study volume and time accumulate over time.
+
+Carve-out: [`docs/client/CARVEOUT_REVIEW_COUNTS.md`](../client/CARVEOUT_REVIEW_COUNTS.md).
+Replaces the current "Reviews by state" histogram.
+
+**Acceptance criteria**
+
+- [ ] `GET /stats/review-counts?period=month|threemonths|year` returns a dense
+      per-day series split by bucket (`learn`/`relearn`/`young`/`mature`), with
+      both counts and time (`SUM(response_time_ms)`), plus `period_days`,
+      `days_studied`, `total_reviews`, `total_time_ms`. Classified as in Anki
+      (`new`→`learn`, `relearning`→`relearn`, `review` split young/mature at
+      `interval_before < 21`). *(core `ReviewCountsRequested` → `view.review_counts`.)*
+- [ ] Shell renders the stacked bars + right-axis cumulative area, 1M/3M/1Y
+      ranges, reviews⇄time mode toggle, the 7-row hover table, and the fact rows.
+- [ ] Each criterion has a `server/tests/` (or `shared` `CruxCore`) test named
+      after it.
+
+> **Deferred — `filtered` bucket.** Anjuman has no filtered decks, so the
+> `filtered` series is intentionally omitted. Revisit if/when filtered decks
+> land; the carve-out records the shape so this is additive, not a rewrite.
+> (Deck/note-type/tag filtering on this card is also deferred for now.)
+
 ### Definition of done (stage 10)
 
 - Every story: `cargo build` + `cargo test` green in the affected workspace; a

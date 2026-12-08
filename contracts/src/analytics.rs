@@ -312,6 +312,40 @@ pub struct AnswerButtonsStats {
     pub buckets: Vec<AnswerButtonBucket>,
 }
 
+/// One local day's review counts and time, split by state bucket (Anki's
+/// "Reviews" graph). `day_offset` is 0 for today, negative for days ago.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ReviewCountDay {
+    pub day_offset: i64,
+    pub learn: i64,
+    pub learn_ms: i64,
+    pub relearn: i64,
+    pub relearn_ms: i64,
+    pub young: i64,
+    pub young_ms: i64,
+    pub mature: i64,
+    pub mature_ms: i64,
+}
+
+/// Anki's "Reviews" graph data: a **dense** per-day series (oldest → newest),
+/// counts and time split by state bucket. `new` reviews fold into `learn`;
+/// `relearning` is its own bucket; review cards split by `interval_before` (< 21
+/// = young, else mature). Filtered decks are omitted (Anjuman has none).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ReviewCounts {
+    pub period: StatsPeriod,
+    /// Display denominator for "days studied" (30 / 90 / 365).
+    pub period_days: i64,
+    /// Distinct local days in range with >= 1 counted review.
+    pub days_studied: i64,
+    pub total_reviews: i64,
+    pub total_time_ms: i64,
+    /// Dense: exactly `period_days` entries, oldest (`-(period_days-1)`) → today (`0`).
+    pub days: Vec<ReviewCountDay>,
+}
+
 /// A single histogram bucket: a value (e.g. interval days, stability days,
 /// difficulty) and the number of cards/reviews in it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

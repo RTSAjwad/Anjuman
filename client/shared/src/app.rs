@@ -20,8 +20,9 @@ use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, AttentionStudent,
     Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard,
     DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount,
-    IntervalStats, RetentionPoint, RetentionStats, StatBucket, StateReviewCounts, StatsBundle,
-    StatsPeriodSummary, StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
+    IntervalStats, RetentionPoint, RetentionStats, ReviewCountDay, ReviewCounts, StatBucket,
+    StateReviewCounts, StatsBundle, StatsPeriodSummary, StatsSummary, StudentDetail, StudentStats,
+    StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
@@ -259,6 +260,8 @@ pub struct Model {
     pub stats_bundle: Option<StatsBundle>,
     /// Anki's grouped answer-buttons crosstab (from `GET /stats/answer-buttons`).
     pub answer_buttons_stats: Option<AnswerButtonsStats>,
+    /// Anki's "Reviews" per-day counts/time graph (from `GET /stats/review-counts`).
+    pub review_counts: Option<ReviewCounts>,
     /// A human-readable error from the last stats request, if any.
     pub stats_error: Option<String>,
     /// The caller's interval/stability/difficulty stats (from `GET /stats/intervals`).
@@ -710,6 +713,10 @@ pub enum Event {
         period: StatsPeriod,
         filter: StatsFilter,
     },
+    /// Fetch Anki's "Reviews" per-day counts/time graph (`GET /stats/review-counts`).
+    ReviewCountsRequested {
+        period: StatsPeriod,
+    },
     /// Fetch the caller's interval/stability/difficulty stats (`GET /stats/intervals`).
     IntervalsRequested,
     /// Fetch the caller's retention stats (`GET /stats/retention`).
@@ -968,6 +975,10 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    ReviewCountsResult(#[facet(opaque)] crux_http::Result<crux_http::Response<ReviewCounts>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
     IntervalsResult(#[facet(opaque)] crux_http::Result<crux_http::Response<IntervalStats>>),
 
     #[serde(skip)]
@@ -1208,6 +1219,8 @@ pub struct ViewModel {
     pub stats_bundle: Option<StatsBundleView>,
     /// Anki's grouped answer-buttons crosstab, if loaded.
     pub answer_buttons_stats: Option<AnswerButtonsStatsView>,
+    /// Anki's "Reviews" per-day counts/time graph, if loaded.
+    pub review_counts: Option<ReviewCountsView>,
     /// A human-readable error from the last stats request, if any.
     pub stats_error: Option<String>,
     /// The caller's interval/stability/difficulty stats, if loaded.
@@ -2289,6 +2302,60 @@ impl From<&AnswerButtonsStats> for AnswerButtonsStatsView {
     }
 }
 
+/// One day of Anki's "Reviews" graph (Facet mirror of `ReviewCountDay`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ReviewCountDayView {
+    pub day_offset: i64,
+    pub learn: i64,
+    pub learn_ms: i64,
+    pub relearn: i64,
+    pub relearn_ms: i64,
+    pub young: i64,
+    pub young_ms: i64,
+    pub mature: i64,
+    pub mature_ms: i64,
+}
+
+impl From<&ReviewCountDay> for ReviewCountDayView {
+    fn from(d: &ReviewCountDay) -> Self {
+        ReviewCountDayView {
+            day_offset: d.day_offset,
+            learn: d.learn,
+            learn_ms: d.learn_ms,
+            relearn: d.relearn,
+            relearn_ms: d.relearn_ms,
+            young: d.young,
+            young_ms: d.young_ms,
+            mature: d.mature,
+            mature_ms: d.mature_ms,
+        }
+    }
+}
+
+/// Anki's "Reviews" graph data (Facet mirror of `ReviewCounts`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ReviewCountsView {
+    pub period: String,
+    pub period_days: i64,
+    pub days_studied: i64,
+    pub total_reviews: i64,
+    pub total_time_ms: i64,
+    pub days: Vec<ReviewCountDayView>,
+}
+
+impl From<&ReviewCounts> for ReviewCountsView {
+    fn from(s: &ReviewCounts) -> Self {
+        ReviewCountsView {
+            period: s.period.as_str().to_string(),
+            period_days: s.period_days,
+            days_studied: s.days_studied,
+            total_reviews: s.total_reviews,
+            total_time_ms: s.total_time_ms,
+            days: s.days.iter().map(ReviewCountDayView::from).collect(),
+        }
+    }
+}
+
 /// A histogram bucket (Facet mirror of `StatBucket`).
 #[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
 pub struct StatBucketView {
@@ -3161,6 +3228,7 @@ impl crux_core::App for Anjuman {
                 model.stats = None;
                 model.stats_bundle = None;
                 model.answer_buttons_stats = None;
+                model.review_counts = None;
                 model.stats_error = None;
                 model.interval_stats = None;
                 model.interval_stats_error = None;
@@ -4232,6 +4300,34 @@ impl crux_core::App for Anjuman {
             }
 
             Event::AnswerButtonsResult(Err(e)) => {
+                model.stats_extra_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::ReviewCountsRequested { period } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_extra_error = None;
+                Http::get(format!(
+                    "{API_URL}/stats/review-counts?period={}",
+                    period.as_str()
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .expect_json()
+                .build()
+                .then_send(Event::ReviewCountsResult)
+            }
+
+            Event::ReviewCountsResult(Ok(mut response)) => {
+                model.review_counts =
+                    Some(response.take_body().expect("review counts has a body"));
+                model.stats_extra_error = None;
+                render::render()
+            }
+
+            Event::ReviewCountsResult(Err(e)) => {
                 model.stats_extra_error = Some(e.to_string());
                 render::render()
             }
@@ -5770,6 +5866,7 @@ impl crux_core::App for Anjuman {
                     .answer_buttons_stats
                     .as_ref()
                     .map(AnswerButtonsStatsView::from),
+                review_counts: model.review_counts.as_ref().map(ReviewCountsView::from),
                 stats_error: model.stats_error.clone(),
                 interval_stats: model.interval_stats.as_ref().map(IntervalStatsView::from),
                 interval_stats_error: model.interval_stats_error.clone(),
@@ -5838,6 +5935,7 @@ impl crux_core::App for Anjuman {
                 stats: None,
                 stats_bundle: None,
                 answer_buttons_stats: None,
+                review_counts: None,
                 stats_error: None,
                 interval_stats: None,
                 interval_stats_error: None,
@@ -10309,6 +10407,77 @@ mod tests {
         assert_eq!(s.buckets.len(), 3);
         assert_eq!(s.buckets[1].bucket, "young");
         assert_eq!(s.buckets[1].good, 4);
+    }
+
+    fn review_counts() -> ReviewCounts {
+        ReviewCounts {
+            period: anjuman_contracts::analytics::StatsPeriod::Month,
+            period_days: 30,
+            days_studied: 2,
+            total_reviews: 6,
+            total_time_ms: 9000,
+            days: vec![
+                ReviewCountDay {
+                    day_offset: -1,
+                    learn: 2,
+                    learn_ms: 3000,
+                    relearn: 1,
+                    relearn_ms: 1500,
+                    young: 1,
+                    young_ms: 2000,
+                    mature: 0,
+                    mature_ms: 0,
+                },
+                ReviewCountDay {
+                    day_offset: 0,
+                    learn: 0,
+                    learn_ms: 0,
+                    relearn: 0,
+                    relearn_ms: 0,
+                    young: 2,
+                    young_ms: 2500,
+                    mature: 0,
+                    mature_ms: 0,
+                },
+            ],
+        }
+    }
+
+    /// `ReviewCountsRequested` emits `GET /stats/review-counts?period=…`.
+    #[test]
+    fn review_counts_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::ReviewCountsRequested {
+                period: StatsPeriod::Year,
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => assert_eq!(
+                req.operation.url.as_str(),
+                "http://127.0.0.1:3000/stats/review-counts?period=year"
+            ),
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `ReviewCountsResult(Ok)` populates `view.review_counts`.
+    #[test]
+    fn review_counts_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(review_counts()).build();
+        let _ = update(Event::ReviewCountsResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let r = vm.review_counts.expect("review_counts");
+        assert_eq!(r.period, "month");
+        assert_eq!(r.period_days, 30);
+        assert_eq!(r.days_studied, 2);
+        assert_eq!(r.total_reviews, 6);
+        assert_eq!(r.days.len(), 2);
+        assert_eq!(r.days[0].day_offset, -1);
+        assert_eq!(r.days[0].learn, 2);
+        assert_eq!(r.days[1].young_ms, 2500);
     }
 
     fn interval_stats() -> IntervalStats {

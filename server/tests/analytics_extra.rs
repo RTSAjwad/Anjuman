@@ -460,3 +460,122 @@ async fn export_returns_csv() {
     assert!(csv.starts_with("date,reviews,retention"), "{csv}");
     assert_eq!(csv.lines().count(), 2, "header + one day: {csv}");
 }
+
+// ---------------------------------------------------------------------------
+// Anki "Reviews" per-day graph (review counts)
+// ---------------------------------------------------------------------------
+
+async fn insert_rc_review(
+    app: &common::TestApp,
+    student_id: i64,
+    card_id: i64,
+    rating: i64,
+    state_before: &str,
+    interval_before: Option<i64>,
+    age_days: i64,
+    response_ms: Option<i64>,
+) {
+    let reviewed_at = Utc::now() - chrono::Duration::days(age_days);
+    sqlx::query(
+        "INSERT INTO reviews (student_id, card_id, rating, reviewed_at, response_time_ms, state_before, interval_before) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(student_id)
+    .bind(card_id)
+    .bind(rating)
+    .bind(reviewed_at)
+    .bind(response_ms)
+    .bind(state_before)
+    .bind(interval_before)
+    .execute(&app.db)
+    .await
+    .expect("insert rc review");
+}
+
+fn day_at<'a>(body: &'a Value, offset: i64) -> &'a Value {
+    body["days"]
+        .as_array()
+        .expect("days")
+        .iter()
+        .find(|d| d["day_offset"].as_i64() == Some(offset))
+        .unwrap_or_else(|| panic!("day_offset {offset} present in {body}"))
+}
+
+/// Buckets: new+learning→learn, relearning→relearn, review split at 21 days.
+#[tokio::test]
+async fn review_counts_buckets_by_state() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    insert_rc_review(&app, uid, card, 3, "new", None, 0, Some(1000)).await; // learn
+    insert_rc_review(&app, uid, card, 3, "learning", None, 0, Some(1000)).await; // learn
+    insert_rc_review(&app, uid, card, 1, "relearning", None, 0, Some(1000)).await; // relearn
+    insert_rc_review(&app, uid, card, 3, "review", Some(10), 0, Some(1000)).await; // young
+    insert_rc_review(&app, uid, card, 3, "review", Some(30), 0, Some(1000)).await; // mature
+
+    let (status, body) = get(&app, "/stats/review-counts?period=month", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["period_days"].as_i64(), Some(30));
+    assert_eq!(body["days"].as_array().expect("days").len(), 30);
+    assert_eq!(body["days"].as_array().unwrap()[29]["day_offset"].as_i64(), Some(0));
+    assert_eq!(body["total_reviews"].as_i64(), Some(5));
+    assert_eq!(body["days_studied"].as_i64(), Some(1));
+
+    let today = day_at(&body, 0);
+    assert_eq!(today["learn"].as_i64(), Some(2), "{body}");
+    assert_eq!(today["relearn"].as_i64(), Some(1), "{body}");
+    assert_eq!(today["young"].as_i64(), Some(1), "{body}");
+    assert_eq!(today["mature"].as_i64(), Some(1), "{body}");
+}
+
+/// Time sums with `COALESCE`, and an old review lands at its `day_offset`.
+#[tokio::test]
+async fn review_counts_sums_time_and_places_days() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    insert_rc_review(&app, uid, card, 3, "learning", None, 0, Some(2000)).await;
+    insert_rc_review(&app, uid, card, 3, "learning", None, 0, None).await; // NULL time
+    insert_rc_review(&app, uid, card, 3, "review", Some(5), 10, Some(3000)).await;
+
+    let (status, body) = get(&app, "/stats/review-counts?period=month", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total_reviews"].as_i64(), Some(3));
+    assert_eq!(body["total_time_ms"].as_i64(), Some(5000)); // 2000 + 0 + 3000
+    assert_eq!(body["days_studied"].as_i64(), Some(2));
+
+    let today = day_at(&body, 0);
+    assert_eq!(today["learn"].as_i64(), Some(2), "{body}");
+    assert_eq!(today["learn_ms"].as_i64(), Some(2000), "{body}");
+
+    let ten = day_at(&body, -10);
+    assert_eq!(ten["young"].as_i64(), Some(1), "{body}");
+    assert_eq!(ten["young_ms"].as_i64(), Some(3000), "{body}");
+}
+
+/// Period lengths: month=30, threemonths=90, year=365; Today/All rejected.
+#[tokio::test]
+async fn review_counts_period_lengths() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (_uid, token) = create_user(&app, UserRole::Student).await;
+
+    for (period, len) in [("month", 30), ("threemonths", 90), ("year", 365)] {
+        let (status, body) = get(
+            &app,
+            &format!("/stats/review-counts?period={period}"),
+            &token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["period_days"].as_i64(), Some(len), "{body}");
+        assert_eq!(body["days"].as_array().unwrap().len() as i64, len, "{body}");
+    }
+
+    let (status, _) = get(&app, "/stats/review-counts?period=today", &token).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

@@ -20,9 +20,9 @@ use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, AttentionStudent,
     Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard,
     DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount,
-    IntervalStats, RetentionPoint, RetentionStats, StatBucket, StateReviewCounts, StatsBundle,
-    StatsPeriod, StatsPeriodSummary, StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail,
-    TrendPoint,
+    IntervalStats, RetentionPoint, RetentionStats, ReviewCountDay, ReviewCounts, StatBucket,
+    StateReviewCounts, StatsBundle, StatsPeriod, StatsPeriodSummary, StatsSummary, StudentDetail,
+    StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, UserResponse};
 use anjuman_contracts::cards::{
@@ -152,6 +152,7 @@ impl Modify for SecurityAddon {
         stats,
         stats_bundle,
         stats_answer_buttons,
+        stats_review_counts,
         stats_intervals,
         stats_retention,
         stats_activity,
@@ -192,6 +193,8 @@ impl Modify for SecurityAddon {
             StatsBundle,
             AnswerButtonsStats,
             AnswerButtonBucket,
+            ReviewCounts,
+            ReviewCountDay,
             AnswerButtonCounts,
             StateReviewCounts,
             CardStateCounts,
@@ -1278,6 +1281,22 @@ fn stats_bundle() {}
     )
 )]
 fn stats_answer_buttons() {}
+
+#[utoipa::path(
+    get,
+    path = "/stats/review-counts",
+    tag = "analytics",
+    operation_id = "statsReviewCounts",
+    security(("bearerAuth" = [])),
+    params(
+        ("period" = Option<String>, Query, description = "month | threemonths | year (default: month)")
+    ),
+    responses(
+        (status = 200, description = "Dense per-day review counts + time by state bucket", body = ReviewCounts),
+        (status = 400, description = "Invalid period", body = MessageResponse)
+    )
+)]
+fn stats_review_counts() {}
 
 #[utoipa::path(
     get,
