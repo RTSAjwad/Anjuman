@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import type {
   ActivityStatsView,
+  AnswerButtonsStatsView,
   CardDifficultyReportView,
   CardStateCountsView,
   DeckSummary,
@@ -14,6 +15,7 @@ import type {
 import {
   StatsFilter as StatsFilterCtor,
   eventStatsBundleRequested,
+  eventAnswerButtonsRequested,
   eventIntervalsRequested,
   eventRetentionRequested,
   eventActivityRequested,
@@ -23,6 +25,8 @@ import {
   eventTagsRequested,
   statsPeriodToday,
   statsPeriodMonth,
+  statsPeriodThreeMonths,
+  statsPeriodYear,
   statsPeriodAll,
 } from "shared_types/app"
 import { useCore } from "../lib/core-provider.client"
@@ -53,7 +57,7 @@ import {
   SelectValue,
 } from "~/components/ui/select"
 import { cn } from "~/lib/utils"
-import { Pie, PieChart } from "recharts"
+import { Bar, BarChart, CartesianGrid, Pie, PieChart, XAxis, YAxis } from "recharts"
 import {
   ChartContainer,
   ChartTooltip,
@@ -117,6 +121,18 @@ export function StatsScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deckId, noteTypeId, tag])
 
+  // Grouped answer-buttons stats have their own 5-range period selector.
+  useEffect(() => {
+    if (!view) return
+    const filter = new StatsFilterCtor(
+      deckId === NONE ? null : BigInt(deckId),
+      noteTypeId === NONE ? null : BigInt(noteTypeId),
+      tag === NONE ? null : tag,
+    )
+    update(eventAnswerButtonsRequested(answerPeriod, filter))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answerPeriod.kind, deckId, noteTypeId, tag])
+
   // Filter-less sections: fetch once on mount.
   useEffect(() => {
     update(eventIntervalsRequested())
@@ -163,9 +179,9 @@ export function StatsScreen() {
     p.kind.toLowerCase() as "today" | "month" | "all"
   const bundle = view.stats_bundle ?? null
   const summaryStats = bundle ? bundle[periodKey(summaryPeriod)] : null
-  const answerStats = bundle ? bundle[periodKey(answerPeriod)] : null
   const stateStats = bundle ? bundle[periodKey(statePeriod)] : null
   const cardCounts = bundle?.card_counts ?? null
+  const answerButtons = view.answer_buttons_stats ?? null
 
   return (
     <div className="flex flex-col gap-4">
@@ -245,19 +261,14 @@ export function StatsScreen() {
         onPeriod={setSummaryPeriod}
       />
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-        <GraphCard title="Answer buttons" period={answerPeriod} onPeriod={setAnswerPeriod} loading={!answerStats}>
-          {answerStats ? (
-            <Histogram
-              rows={[
-                { label: "Again", count: Number(answerStats.answer_buttons.again) },
-                { label: "Hard", count: Number(answerStats.answer_buttons.hard) },
-                { label: "Good", count: Number(answerStats.answer_buttons.good) },
-                { label: "Easy", count: Number(answerStats.answer_buttons.easy) },
-              ]}
-            />
-          ) : null}
-        </GraphCard>
+      <AnswerButtonsCard
+        stats={answerButtons}
+        period={answerPeriod}
+        onPeriod={setAnswerPeriod}
+        loading={!answerButtons}
+      />
+
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <GraphCard title="Reviews by state" period={statePeriod} onPeriod={setStatePeriod} loading={!stateStats}>
           {stateStats ? (
             <Histogram
@@ -327,7 +338,7 @@ function PeriodButton({
   current, value, make, onSelect, label,
 }: {
   current: StatsPeriod
-  value: "today" | "month" | "all"
+  value: "today" | "month" | "threemonths" | "year" | "all"
   make: () => StatsPeriod
   onSelect: (p: StatsPeriod) => void
   label: string
@@ -482,6 +493,105 @@ function GraphCard({ title, period, onPeriod, loading, children }: {
         {loading ? <p className="text-sm text-muted-foreground">Loading…</p> : children}
       </CardContent>
     </Card>
+  )
+}
+
+const answerConfig = {
+  again: { label: "Again", color: "var(--state-relearning)" },
+  hard: { label: "Hard", color: "var(--state-suspended)" },
+  good: { label: "Good", color: "var(--state-young)" },
+  easy: { label: "Easy", color: "var(--state-mature)" },
+} satisfies ChartConfig
+
+const answerBucketLabel: Record<string, string> = {
+  learning: "Learning",
+  young: "Young",
+  mature: "Mature",
+}
+
+// Anki's grouped answer-buttons chart: three sections (learning/young/mature) ×
+// four bars (again/hard/good/easy), colored red/yellow/light-green/dark-green.
+function AnswerButtonsCard({ stats, period, onPeriod, loading }: {
+  stats: AnswerButtonsStatsView | null
+  period: StatsPeriod
+  onPeriod: (p: StatsPeriod) => void
+  loading: boolean
+}) {
+  const data = (stats?.buckets ?? []).map((b) => ({
+    bucket: b.bucket,
+    label: answerBucketLabel[b.bucket] ?? b.bucket,
+    again: Number(b.again),
+    hard: Number(b.hard),
+    good: Number(b.good),
+    easy: Number(b.easy),
+  }))
+
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">Answer buttons</CardTitle>
+          <AnswerPeriodToggle value={period} onChange={onPeriod} />
+        </div>
+      </CardHeader>
+      <CardContent>
+        {loading ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : data.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No reviews in this range.</p>
+        ) : (
+          <ChartContainer config={answerConfig} className="h-[240px] w-full">
+            <BarChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+              <CartesianGrid vertical={false} />
+              <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} />
+              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={28} />
+              <ChartTooltip cursor={false} shared={false} content={<AnswerTooltip />} />
+              <Bar dataKey="again" fill="var(--color-again)" radius={2} maxBarSize={16} isAnimationActive={false} />
+              <Bar dataKey="hard" fill="var(--color-hard)" radius={2} maxBarSize={16} isAnimationActive={false} />
+              <Bar dataKey="good" fill="var(--color-good)" radius={2} maxBarSize={16} isAnimationActive={false} />
+              <Bar dataKey="easy" fill="var(--color-easy)" radius={2} maxBarSize={16} isAnimationActive={false} />
+            </BarChart>
+          </ChartContainer>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function AnswerPeriodToggle({ value, onChange }: { value: StatsPeriod; onChange: (p: StatsPeriod) => void }) {
+  return (
+    <div className="flex gap-1">
+      <PeriodButton current={value} value="today" make={statsPeriodToday} onSelect={onChange} label="Today" />
+      <PeriodButton current={value} value="month" make={statsPeriodMonth} onSelect={onChange} label="1M" />
+      <PeriodButton current={value} value="threemonths" make={statsPeriodThreeMonths} onSelect={onChange} label="3M" />
+      <PeriodButton current={value} value="year" make={statsPeriodYear} onSelect={onChange} label="1Y" />
+      <PeriodButton current={value} value="all" make={statsPeriodAll} onSelect={onChange} label="All" />
+    </div>
+  )
+}
+
+// Per-bar tooltip (Recharts `shared={false}`): the hovered button's count + %,
+// plus the bucket's correct (not-again) count + %.
+function AnswerTooltip({ active, payload }: { active?: boolean; payload?: any[] }) {
+  if (!active || !payload || payload.length === 0) return null
+  const entry = payload[0]
+  const row = entry.payload as { label: string; again: number; hard: number; good: number; easy: number }
+  const total = row.again + row.hard + row.good + row.easy
+  const correct = row.hard + row.good + row.easy
+  const key = entry.dataKey as keyof typeof answerConfig
+  const label = answerConfig[key]?.label ?? String(entry.dataKey)
+  const count = Number(entry.value)
+  const countPct = total > 0 ? Math.round((count / total) * 100) : 0
+  const correctPct = total > 0 ? Math.round((correct / total) * 100) : 0
+  return (
+    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs shadow-md">
+      <div className="mb-1 font-medium">{row.label}</div>
+      <div className="flex items-center gap-1.5">
+        <span className="inline-block size-2.5 rounded-sm" style={{ backgroundColor: `var(--color-${key})` }} />
+        {label}: {count} ({countPct}%)
+      </div>
+      <div className="text-muted-foreground">Correct: {correct} ({correctPct}%)</div>
+    </div>
   )
 }
 

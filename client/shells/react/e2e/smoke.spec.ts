@@ -76,10 +76,11 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await expect(page.getByText("Reviews by state")).toBeVisible()
   await shot(page, "teacher-stats")
 
-  // Each period-scoped card has its own Today/Month/All toggle; exercise one.
-  await page.getByRole("button", { name: "All", exact: true }).first().click()
+  // Each period-scoped card has its own toggle. The answer-buttons card is the
+  // only one with the extended 5-range selector, so "3M"/"1Y" are unique.
+  await page.getByRole("button", { name: "3M", exact: true }).click()
   await expect(page.getByText("Answer buttons")).toBeVisible()
-  await shot(page, "teacher-stats-all")
+  await shot(page, "teacher-stats-3m")
 
   // --- Dashboard ---
   await openNav(page, "Dashboard")
