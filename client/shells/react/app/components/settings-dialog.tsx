@@ -20,15 +20,15 @@ import {
 type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  preferences: PreferencesView | null
-  error: string | null
+  preferences: PreferencesView | null | undefined
+  error: string | null | undefined
   update: (e: Event) => void
 }
 
 // Stable signature of the server preferences so we only re-seed the form when the
 // underlying (echoed) values actually change — not on every render, which would
 // clobber in-progress edits.
-function prefKey(p: PreferencesView | null): string {
+function prefKey(p: PreferencesView | null | undefined): string {
   return p
     ? `${p.learn_ahead_minutes}|${p.day_start_hour}|${p.timezone}|${p.timebox_time_limit}`
     : ""
@@ -74,7 +74,7 @@ export function SettingsDialog({ open, onOpenChange, preferences, error, update 
     Number.isInteger(tb) && tb >= 0 && tb <= 9999
 
   const dirty =
-    preferences !== null &&
+    preferences != null &&
     (la !== Number(preferences.learn_ahead_minutes) ||
       ds !== Number(preferences.day_start_hour) ||
       tb !== Number(preferences.timebox_time_limit) ||
