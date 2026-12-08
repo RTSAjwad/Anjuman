@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import type {
+  ActivityStatsView,
   AnswerButtonsStatsView,
   CardDifficultyReportView,
   CardStateCountsView,
@@ -21,6 +22,7 @@ import {
   eventHoursRequested,
   eventIntervalsRequested,
   eventRetentionRequested,
+  eventActivityRequested,
   eventExportRequested,
   eventCardDifficultyRequested,
   eventNoteTypesRequested,
@@ -60,6 +62,7 @@ import {
 } from "~/components/ui/select"
 import { cn } from "~/lib/utils"
 import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, Pie, PieChart, XAxis, YAxis } from "recharts"
+import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react"
 import {
   ChartContainer,
   ChartTooltip,
@@ -97,6 +100,7 @@ export function StatsScreen() {
   const [reviewRange, setReviewRange] = useState<StatsPeriod>(() => statsPeriodMonth())
   const [reviewMode, setReviewMode] = useState<"reviews" | "time">("reviews")
   const [hourPeriod, setHourPeriod] = useState<StatsPeriod>(() => statsPeriodMonth())
+  const [calYear, setCalYear] = useState<number>(() => new Date().getFullYear())
   const [deckId, setDeckId] = useState(NONE)
   const [noteTypeId, setNoteTypeId] = useState(NONE)
   const [tag, setTag] = useState(NONE)
@@ -109,6 +113,7 @@ export function StatsScreen() {
   const intervalStats = view?.interval_stats ?? null
   const retention = view?.retention_stats ?? null
   const hoursStats = view?.hours_stats ?? null
+  const activity = view?.activity ?? null
   const exportData = view?.export_data ?? null
   const cardDifficulty = view?.card_difficulty ?? null
 
@@ -156,6 +161,7 @@ export function StatsScreen() {
   useEffect(() => {
     update(eventIntervalsRequested())
     update(eventRetentionRequested())
+    update(eventActivityRequested())
     // Populate the filter pickers (note types / tags) — otherwise empty when
     // Stats is opened from the deck list without visiting those screens.
     update(eventNoteTypesRequested())
@@ -307,6 +313,7 @@ export function StatsScreen() {
       </div>
 
       <HourlyCard stats={hoursStats} period={hourPeriod} onPeriod={setHourPeriod} />
+      <CalendarCard stats={activity} year={calYear} onYear={setCalYear} />
 
       {canAnalytics ? (
         <Card>
@@ -999,6 +1006,142 @@ function HourlyCard({ stats, period, onPeriod }: {
               />
             </ComposedChart>
           </ChartContainer>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+const WEEKDAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"]
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+]
+
+// Local YYYY-MM-DD without the UTC shift `toISOString()` would introduce.
+function isoDate(year: number, month: number, day: number): string {
+  return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+}
+
+// d3 `interpolateBlues` approximation on a sqrt scale, so a few heavy days don't
+// wash out the rest of the year.
+function calendarBlue(count: number, max: number): string {
+  const t = max > 0 ? Math.sqrt(count / max) : 0
+  return `hsl(214 85% ${92 - t * 57}%)`
+}
+
+type CalendarCell = {
+  day: number
+  month: number
+  weekday: number
+  count: number
+} | null
+
+// Anki's Calendar heatmap: one cell per day, laid out week-column by
+// weekday-row (Sunday-first), coloured by review count on a sqrt blue scale.
+// Years step with the arrows, bounded by the current year and the earliest year
+// that has a review.
+function CalendarCard({ stats, year, onYear }: {
+  stats: ActivityStatsView | null
+  year: number
+  onYear: (y: number) => void
+}) {
+  const counts = new Map<string, number>()
+  for (const d of stats?.daily ?? []) {
+    counts.set(d.date, Number(d.reviews))
+  }
+  const years = (stats?.daily ?? [])
+    .map((d) => Number(d.date.slice(0, 4)))
+    .filter((y) => y > 0)
+  const earliestYear = years.length > 0 ? Math.min(...years) : year
+  const currentYear = new Date().getFullYear()
+  const hasAnyData = counts.size > 0
+
+  const jan1 = new Date(year, 0, 1)
+  const firstWeekday = jan1.getDay()
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+  const daysInYear = isLeap ? 366 : 365
+
+  // Leading blanks place Jan 1 on its weekday row; trailing blanks complete the
+  // final week so the grid is a clean `cols * 7`.
+  const cells: CalendarCell[] = []
+  for (let i = 0; i < firstWeekday; i++) cells.push(null)
+  let maxCount = 1
+  for (let i = 0; i < daysInYear; i++) {
+    const date = new Date(year, 0, 1 + i)
+    const month = date.getMonth()
+    const day = date.getDate()
+    const count = counts.get(isoDate(year, month, day)) ?? 0
+    if (count > maxCount) maxCount = count
+    cells.push({ day, month, weekday: date.getDay(), count })
+  }
+  while (cells.length % 7 !== 0) cells.push(null)
+  const cols = cells.length / 7
+
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">Calendar</CardTitle>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={year <= earliestYear}
+              onClick={() => onYear(year - 1)}
+              aria-label="Previous year"
+            >
+              <ChevronLeftIcon />
+            </Button>
+            <span className="w-12 text-center text-sm font-medium tabular-nums">{year}</span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={year >= currentYear}
+              onClick={() => onYear(year + 1)}
+              aria-label="Next year"
+            >
+              <ChevronRightIcon />
+            </Button>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {!stats ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : !hasAnyData ? (
+          <p className="text-sm text-muted-foreground">No reviews yet.</p>
+        ) : (
+          <div
+            className="grid gap-[2px]"
+            style={{
+              gridTemplateColumns: `auto repeat(${cols}, minmax(0, 1fr))`,
+              gridTemplateRows: "repeat(7, auto)",
+              gridAutoFlow: "column",
+            }}
+          >
+            {WEEKDAY_LETTERS.map((letter, i) => (
+              <span
+                key={`w${i}`}
+                className="flex items-center justify-center pr-1 text-[10px] leading-none text-muted-foreground"
+              >
+                {letter}
+              </span>
+            ))}
+            {cells.map((cell, i) =>
+              cell === null ? (
+                <span key={i} />
+              ) : (
+                <span
+                  key={i}
+                  title={`${WEEKDAY_NAMES[cell.weekday]}, ${cell.day} ${MONTH_NAMES[cell.month]} ${year}\n${cell.count} review${cell.count === 1 ? "" : "s"}`}
+                  className={cn("aspect-square rounded-[2px]", cell.count === 0 && "bg-muted")}
+                  style={cell.count > 0 ? { backgroundColor: calendarBlue(cell.count, maxCount) } : undefined}
+                />
+              ),
+            )}
+          </div>
         )}
       </CardContent>
     </Card>

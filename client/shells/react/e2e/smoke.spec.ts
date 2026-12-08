@@ -75,6 +75,9 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await expect(page.getByText("Answer buttons")).toBeVisible()
   await expect(page.getByText("Days studied", { exact: true })).toBeVisible()
   await expect(page.getByText("Hourly breakdown")).toBeVisible()
+  await expect(page.getByText("Calendar", { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Previous year" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Next year" })).toBeVisible()
   await shot(page, "teacher-stats")
 
   // Three cards share 1M/3M/1Y now; DOM order is
