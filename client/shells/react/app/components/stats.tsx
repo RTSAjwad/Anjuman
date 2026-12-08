@@ -13,6 +13,7 @@ import type {
   RetrievabilityStatsView,
   ReviewCountsView,
   StatsPeriod,
+  StatsPeriodSummaryView,
 } from "shared_types/app"
 import {
   StatsFilter as StatsFilterCtor,
@@ -197,6 +198,7 @@ export function StatsScreen() {
   const extraError = view.stats_extra_error
 
   const bundle = view.stats_bundle ?? null
+  const todayStats = bundle?.today ?? null
   const cardCounts = bundle?.card_counts ?? null
   const answerButtons = view.answer_buttons_stats ?? null
   const reviewCounts = view.review_counts ?? null
@@ -276,6 +278,8 @@ export function StatsScreen() {
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       {extraError ? <p className="text-sm text-destructive">{extraError}</p> : null}
 
+      <TodayCard stats={todayStats} />
+
       <AnswerButtonsCard
         stats={answerButtons}
         period={answerPeriod}
@@ -309,11 +313,6 @@ export function StatsScreen() {
       <AddedCard stats={addedStats} range={addedRange} onRange={setAddedRange} />
 
       <RetrievabilityCard stats={retrievability} />
-
-      {/* Remaining placeholder — Today (shell-only, next). */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <PlaceholderCard title="Today" />
-      </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <DistributionCard
@@ -836,15 +835,56 @@ function DistributionCard({ title, description, rows, trend }: {
   )
 }
 
-// Empty scaffold for a not-yet-implemented stats card.
-function PlaceholderCard({ title }: { title: string }) {
+function fmtStudyTime(totalSeconds: number): string {
+  if (totalSeconds < 60) {
+    const s = Math.round(totalSeconds)
+    return `${s} ${s === 1 ? "second" : "seconds"}`
+  }
+  const minutes = totalSeconds / 60
+  if (minutes < 60) {
+    const m = Math.round(minutes)
+    return `${m} ${m === 1 ? "minute" : "minutes"}`
+  }
+  return `${(minutes / 60).toFixed(1)} hours`
+}
+
+// Anki's "Today" card: a text summary of today's study (no chart). Composed from
+// the already-fetched stats bundle — no extra event.
+function TodayCard({ stats }: { stats: StatsPeriodSummaryView | null }) {
+  const reviews = stats ? Number(stats.reviews) : 0
+  const again = stats ? Number(stats.answer_buttons.again) : 0
+  const correct = stats
+    ? Number(stats.answer_buttons.hard) + Number(stats.answer_buttons.good) + Number(stats.answer_buttons.easy)
+    : 0
+  const sr = stats ? stats.state_reviews : null
+  const ratio = (n: number, d: number) => (d > 0 ? `${Math.round((n / d) * 100)}%` : "—")
+
   return (
     <Card size="sm">
       <CardHeader>
-        <CardTitle className="text-sm">{title}</CardTitle>
+        <CardTitle className="text-sm">Today</CardTitle>
       </CardHeader>
       <CardContent>
-        <div className="h-24" />
+        {!stats ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : reviews === 0 ? (
+          <p className="text-sm text-muted-foreground">No cards studied today.</p>
+        ) : (
+          <div className="flex flex-col gap-1.5 text-sm">
+            <div className="font-medium">
+              Studied {reviews} {reviews === 1 ? "card" : "cards"} in {fmtStudyTime(Number(stats.time_spent_seconds))} today
+            </div>
+            <div className="text-muted-foreground">
+              Again: {again} ({ratio(again, reviews)}) · Correct: {correct} ({ratio(correct, reviews)})
+            </div>
+            {sr ? (
+              <div className="text-muted-foreground">
+                Learn: {Number(sr.learning)} · Review: {Number(sr.review)} · Relearn: {Number(sr.relearning)}
+                {Number(sr.new_count) > 0 ? ` · New: ${Number(sr.new_count)}` : ""}
+              </div>
+            ) : null}
+          </div>
+        )}
       </CardContent>
     </Card>
   )

@@ -73,6 +73,8 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   // --- Stats tab ---
   await page.getByRole("tab", { name: "Stats" }).click()
   await expect(page.getByText("Answer buttons")).toBeVisible()
+  // Today card: text summary (studied-today line, or the empty state).
+  await expect(page.getByText(/Studied \d+ cards? in|No cards studied today/)).toBeVisible()
   await expect(page.getByText("Days studied", { exact: true })).toBeVisible()
   await expect(page.getByText("Hourly breakdown")).toBeVisible()
   await expect(page.getByText("Calendar", { exact: true })).toBeVisible()
