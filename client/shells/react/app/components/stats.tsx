@@ -351,8 +351,8 @@ function CardCountsPie({ counts }: { counts: CardStateCountsView }) {
                 data={pieData}
                 dataKey="value"
                 nameKey="key"
-                innerRadius={36}
-                strokeWidth={2}
+                stroke="none"
+                strokeWidth={0}
                 isAnimationActive={false}
               />
             </PieChart>
