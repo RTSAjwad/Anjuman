@@ -10,6 +10,7 @@ import type {
   FutureDueStatsView,
   HourlyStatsView,
   RetentionTableView,
+  RetrievabilityStatsView,
   ReviewCountsView,
   StatsPeriod,
 } from "shared_types/app"
@@ -21,6 +22,7 @@ import {
   eventHoursRequested,
   eventIntervalsRequested,
   eventRetentionTableRequested,
+  eventRetrievabilityRequested,
   eventActivityRequested,
   eventAddedRequested,
   eventExportRequested,
@@ -105,6 +107,7 @@ export function StatsScreen() {
   const retentionTable = view?.retention_table ?? null
   const futureDue = view?.future_due_stats ?? null
   const addedStats = view?.added_stats ?? null
+  const retrievability = view?.retrievability_stats ?? null
   const hoursStats = view?.hours_stats ?? null
   const activity = view?.activity ?? null
   const exportData = view?.export_data ?? null
@@ -155,6 +158,7 @@ export function StatsScreen() {
     update(eventRetentionTableRequested())
     update(eventFutureDueRequested())
     update(eventAddedRequested())
+    update(eventRetrievabilityRequested())
     update(eventActivityRequested())
     // Populate the filter pickers (note types / tags) — otherwise empty when
     // Stats is opened from the deck list without visiting those screens.
@@ -304,10 +308,11 @@ export function StatsScreen() {
 
       <AddedCard stats={addedStats} range={addedRange} onRange={setAddedRange} />
 
-      {/* New cards — empty placeholders until implemented one by one. */}
+      <RetrievabilityCard stats={retrievability} />
+
+      {/* Remaining placeholder — Today (shell-only, next). */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <PlaceholderCard title="Today" />
-        <PlaceholderCard title="Card retrievability" />
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -1181,6 +1186,106 @@ function AddedCard({ stats, range, onRange }: {
             </div>
           </>
         )}
+      </CardContent>
+    </Card>
+  )
+}
+
+const RETRIEVABILITY_BARS = 20
+
+// Red (0%) → yellow (50%) → green (100%), approximating d3 interpolateRdYlGn.
+function retrievabilityColor(percent: number): string {
+  const hue = Math.max(0, Math.min(120, percent * 1.2))
+  return `hsl(${hue} 70% 45%)`
+}
+
+const retrievabilityConfig = {
+  count: { label: "Cards", color: "var(--primary)" },
+} satisfies ChartConfig
+
+// Merge the server's sparse 1% bins into 20 display bars of 5% each.
+function buildRetrievabilityBars(stats: RetrievabilityStatsView): {
+  label: string
+  count: number
+  color: string
+}[] {
+  const width = 100 / RETRIEVABILITY_BARS
+  const bars = Array.from({ length: RETRIEVABILITY_BARS }, (_, i) => {
+    const start = Math.round(i * width)
+    const end = i === RETRIEVABILITY_BARS - 1 ? 100 : Math.round((i + 1) * width) - 1
+    return { start, end, count: 0 }
+  })
+  for (const b of stats.retrievability) {
+    const p = Math.min(100, Math.max(0, Number(b.percent)))
+    const idx = Math.min(RETRIEVABILITY_BARS - 1, Math.floor(p / width))
+    bars[idx].count += Number(b.count)
+  }
+  return bars.map((b) => ({
+    label: `${b.start}-${b.end}`,
+    count: b.count,
+    color: retrievabilityColor((b.start + b.end) / 2),
+  }))
+}
+
+function RetrievabilityTooltip({ active, payload }: { active?: boolean; payload?: any[] }) {
+  if (!active || !payload || payload.length === 0) return null
+  const row = payload[0].payload as { label: string; count: number }
+  return (
+    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs shadow-md">
+      <div className="font-medium">{row.label}%</div>
+      <div className="text-muted-foreground">
+        {row.count} {row.count === 1 ? "card" : "cards"}
+      </div>
+    </div>
+  )
+}
+
+// Anki's Card retrievability: histogram of current FSRS retrievability across
+// cards with a memory state, coloured red→green, with average + estimated total
+// knowledge in the footer.
+function RetrievabilityCard({ stats }: { stats: RetrievabilityStatsView | null }) {
+  const bars = stats ? buildRetrievabilityBars(stats) : []
+  const hasData = bars.some((b) => b.count > 0)
+  const average = stats ? stats.average : 0
+  const sumByCard = stats ? Number(stats.sum_by_card) : 0
+  const sumByNote = stats ? Number(stats.sum_by_note) : 0
+
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <CardTitle className="text-sm">Card retrievability</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        {!stats ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : !hasData ? (
+          <p className="text-sm text-muted-foreground">No reviews yet.</p>
+        ) : (
+          <ChartContainer config={retrievabilityConfig} className="h-[240px] w-full">
+            <BarChart data={bars} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+              <CartesianGrid vertical={false} />
+              <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} interval="preserveStartEnd" />
+              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={32} />
+              <ChartTooltip cursor={false} content={<RetrievabilityTooltip />} />
+              <Bar dataKey="count" isAnimationActive={false} radius={[2, 2, 0, 0]}>
+                {bars.map((b, i) => (
+                  <Cell key={i} fill={b.color} />
+                ))}
+              </Bar>
+            </BarChart>
+          </ChartContainer>
+        )}
+        <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
+          {([
+            ["Average retrievability", `${average.toFixed(1)}%`],
+            ["Estimated total knowledge", `${Math.round(sumByCard)} cards / ${Math.round(sumByNote)} notes`],
+          ] as [string, string][]).map(([label, value]) => (
+            <div key={label} className="flex items-baseline justify-between gap-3 border-b border-border/50 py-0.5 text-xs">
+              <span className="text-muted-foreground">{label}</span>
+              <span className="tabular-nums">{value}</span>
+            </div>
+          ))}
+        </div>
       </CardContent>
     </Card>
   )

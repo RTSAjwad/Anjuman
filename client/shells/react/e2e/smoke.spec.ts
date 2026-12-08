@@ -108,6 +108,13 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await addedCard.getByRole("button", { name: "All", exact: true }).click()
   await addedCard.getByRole("button", { name: "1M", exact: true }).click()
 
+  // Card retrievability: histogram footer.
+  const retrievabilityCard = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText("Card retrievability", { exact: true }) })
+  await expect(retrievabilityCard.getByText("Average retrievability", { exact: true })).toBeVisible()
+  await expect(retrievabilityCard.getByText("Estimated total knowledge", { exact: true })).toBeVisible()
+
   // Retention table: caption, rows, mode pills, and the ? help tooltip.
   const retentionCard = page
     .locator('[data-slot="card"]')
