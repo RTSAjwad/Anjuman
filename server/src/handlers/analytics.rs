@@ -618,7 +618,7 @@ async fn class_state_distribution(
     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
 
     Ok(CardStateCounts {
-        new: r.new_count,
+        new_count: r.new_count,
         learning: r.learning_count,
         review: r.review_count,
         relearning: r.relearning_count,

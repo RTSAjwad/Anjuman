@@ -259,7 +259,7 @@ pub struct Model {
     /// The caller's activity stats (from `GET /stats/activity`).
     pub activity: Option<ActivityStats>,
     /// The last CSV export payload (from `GET /stats/export`).
-    pub export: Option<ExportResponse>,
+    pub export_data: Option<ExportResponse>,
     /// A deck's per-card difficulty report (from `GET /analytics/cards`).
     pub card_difficulty: Option<CardDifficultyReport>,
     /// A human-readable error from the last retention/activity/export/card request.
@@ -1159,7 +1159,7 @@ pub struct ViewModel {
     /// The caller's activity stats, if loaded.
     pub activity: Option<ActivityStatsView>,
     /// The last CSV export payload, if loaded.
-    pub export: Option<ExportView>,
+    pub export_data: Option<ExportView>,
     /// A deck's per-card difficulty report, if loaded.
     pub card_difficulty: Option<CardDifficultyReportView>,
     /// A human-readable error from the last retention/activity/export/card request.
@@ -2066,7 +2066,7 @@ impl From<&AnswerButtonCounts> for AnswerButtonCountsView {
 /// Reviews-by-prior-state histogram (Facet mirror of `StateReviewCounts`).
 #[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
 pub struct StateReviewCountsView {
-    pub new: i64,
+    pub new_count: i64,
     pub learning: i64,
     pub review: i64,
     pub relearning: i64,
@@ -2075,7 +2075,7 @@ pub struct StateReviewCountsView {
 impl From<&StateReviewCounts> for StateReviewCountsView {
     fn from(s: &StateReviewCounts) -> Self {
         StateReviewCountsView {
-            new: s.new,
+            new_count: s.new_count,
             learning: s.learning,
             review: s.review,
             relearning: s.relearning,
@@ -2086,7 +2086,7 @@ impl From<&StateReviewCounts> for StateReviewCountsView {
 /// Current card-state counts (Facet mirror of `CardStateCounts`).
 #[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
 pub struct CardStateCountsView {
-    pub new: i64,
+    pub new_count: i64,
     pub learning: i64,
     pub review: i64,
     pub relearning: i64,
@@ -2098,7 +2098,7 @@ pub struct CardStateCountsView {
 impl From<&CardStateCounts> for CardStateCountsView {
     fn from(c: &CardStateCounts) -> Self {
         CardStateCountsView {
-            new: c.new,
+            new_count: c.new_count,
             learning: c.learning,
             review: c.review,
             relearning: c.relearning,
@@ -2990,7 +2990,7 @@ impl crux_core::App for Anjuman {
                 model.interval_stats_error = None;
                 model.retention_stats = None;
                 model.activity = None;
-                model.export = None;
+                model.export_data = None;
                 model.card_difficulty = None;
                 model.stats_extra_error = None;
                 model.route = CurrentRoute::DeckList;
@@ -4069,7 +4069,7 @@ impl crux_core::App for Anjuman {
             }
 
             Event::ExportResult(Ok(mut response)) => {
-                model.export = Some(response.take_body().expect("export has a body"));
+                model.export_data = Some(response.take_body().expect("export has a body"));
                 model.stats_extra_error = None;
                 render::render()
             }
@@ -5450,7 +5450,7 @@ impl crux_core::App for Anjuman {
                 interval_stats_error: model.interval_stats_error.clone(),
                 retention_stats: model.retention_stats.as_ref().map(RetentionStatsView::from),
                 activity: model.activity.as_ref().map(ActivityStatsView::from),
-                export: model.export.as_ref().map(ExportView::from),
+                export_data: model.export_data.as_ref().map(ExportView::from),
                 card_difficulty: model.card_difficulty.as_ref().map(CardDifficultyReportView::from),
                 stats_extra_error: model.stats_extra_error.clone(),
                 notes: model.notes.iter().map(NoteView::from).collect(),
@@ -5514,7 +5514,7 @@ impl crux_core::App for Anjuman {
                 interval_stats_error: None,
                 retention_stats: None,
                 activity: None,
-                export: None,
+                export_data: None,
                 card_difficulty: None,
                 stats_extra_error: None,
                 notes: Vec::new(),
@@ -6045,7 +6045,7 @@ mod tests {
                 retention: 0.8,
             }],
             student_state_distribution: CardStateCounts {
-                new: 4,
+                new_count: 4,
                 learning: 4,
                 review: 12,
                 relearning: 0,
@@ -9734,13 +9734,13 @@ mod tests {
                 easy: 2,
             },
             state_reviews: StateReviewCounts {
-                new: 3,
+                new_count: 3,
                 learning: 2,
                 review: 5,
                 relearning: 0,
             },
             card_counts: CardStateCounts {
-                new: 4,
+                new_count: 4,
                 learning: 4,
                 review: 12,
                 relearning: 0,
@@ -10073,7 +10073,7 @@ mod tests {
             .build();
         let _ = update(Event::ExportResult(Ok(response)), &mut model);
         let vm = Anjuman.view(&model);
-        let e = vm.export.expect("export");
+        let e = vm.export_data.expect("export");
         assert_eq!(e.filename, "a.csv");
         assert!(e.csv.contains("2026-12-07,10"));
     }

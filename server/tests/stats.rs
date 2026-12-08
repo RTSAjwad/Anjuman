@@ -112,7 +112,7 @@ async fn stats_histograms_bucket_by_rating_and_state() {
     assert_eq!(body["answer_buttons"]["good"].as_i64(), Some(2));
     assert_eq!(body["answer_buttons"]["easy"].as_i64(), Some(1));
 
-    assert_eq!(body["state_reviews"]["new"].as_i64(), Some(2));
+    assert_eq!(body["state_reviews"]["new_count"].as_i64(), Some(2));
     assert_eq!(body["state_reviews"]["learning"].as_i64(), Some(1));
     assert_eq!(body["state_reviews"]["review"].as_i64(), Some(2));
     assert_eq!(body["state_reviews"]["relearning"].as_i64(), Some(0));
@@ -143,7 +143,7 @@ async fn stats_card_state_counts_reflect_current_state() {
     let (status, body) = get(&app, "/stats?period=all", &token).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let cc = &body["card_counts"];
-    assert_eq!(cc["new"].as_i64(), Some(1));
+    assert_eq!(cc["new_count"].as_i64(), Some(1));
     assert_eq!(cc["learning"].as_i64(), Some(1));
     assert_eq!(cc["review"].as_i64(), Some(1));
     assert_eq!(cc["relearning"].as_i64(), Some(0));

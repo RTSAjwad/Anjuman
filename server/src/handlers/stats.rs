@@ -288,7 +288,7 @@ pub async fn stats(
     let mut state_reviews = StateReviewCounts::default();
     for row in state_rows {
         match row.state_before.as_str() {
-            "new" => state_reviews.new = row.count,
+            "new" => state_reviews.new_count = row.count,
             "learning" => state_reviews.learning = row.count,
             "review" => state_reviews.review = row.count,
             "relearning" => state_reviews.relearning = row.count,
@@ -324,7 +324,7 @@ pub async fn stats(
         answer_buttons,
         state_reviews,
         card_counts: CardStateCounts {
-            new: counts.new_count,
+            new_count: counts.new_count,
             learning: counts.learning_count,
             review: counts.review_count,
             relearning: counts.relearning_count,

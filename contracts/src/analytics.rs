@@ -205,7 +205,7 @@ pub struct AnswerButtonCounts {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct StateReviewCounts {
-    pub new: i64,
+    pub new_count: i64,
     pub learning: i64,
     pub review: i64,
     pub relearning: i64,
@@ -216,7 +216,7 @@ pub struct StateReviewCounts {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CardStateCounts {
-    pub new: i64,
+    pub new_count: i64,
     pub learning: i64,
     pub review: i64,
     pub relearning: i64,
