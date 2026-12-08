@@ -17,11 +17,12 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
 use anjuman_contracts::analytics::{
-    ActivityStats, AnswerButtonCounts, AttentionStudent, Breakdown, CardDifficultyReport,
-    CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint, DashboardResponse,
-    DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount, IntervalStats, RetentionPoint,
-    RetentionStats, StatBucket, StateReviewCounts, StatsBundle, StatsPeriod, StatsPeriodSummary,
-    StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
+    ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, AttentionStudent,
+    Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard,
+    DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount,
+    IntervalStats, RetentionPoint, RetentionStats, StatBucket, StateReviewCounts, StatsBundle,
+    StatsPeriod, StatsPeriodSummary, StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail,
+    TrendPoint,
 };
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, UserResponse};
 use anjuman_contracts::cards::{
@@ -150,6 +151,7 @@ impl Modify for SecurityAddon {
         my_stats,
         stats,
         stats_bundle,
+        stats_answer_buttons,
         stats_intervals,
         stats_retention,
         stats_activity,
@@ -188,6 +190,8 @@ impl Modify for SecurityAddon {
             StatsPeriod,
             StatsPeriodSummary,
             StatsBundle,
+            AnswerButtonsStats,
+            AnswerButtonBucket,
             AnswerButtonCounts,
             StateReviewCounts,
             CardStateCounts,
@@ -1256,6 +1260,24 @@ fn stats() {}
     )
 )]
 fn stats_bundle() {}
+
+#[utoipa::path(
+    get,
+    path = "/stats/answer-buttons",
+    tag = "analytics",
+    operation_id = "statsAnswerButtons",
+    security(("bearerAuth" = [])),
+    params(
+        ("period" = Option<String>, Query, description = "today | month | threemonths | year | all (default: month)"),
+        ("deck_id" = Option<i64>, Query, description = "Restrict to one deck"),
+        ("note_type_id" = Option<i64>, Query, description = "Restrict to one note type"),
+        ("tag" = Option<String>, Query, description = "Restrict to notes with this tag")
+    ),
+    responses(
+        (status = 200, description = "Reviews by state bucket x answer button", body = AnswerButtonsStats)
+    )
+)]
+fn stats_answer_buttons() {}
 
 #[utoipa::path(
     get,

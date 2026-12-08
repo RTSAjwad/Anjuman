@@ -64,6 +64,144 @@ async fn card_context(app: &common::TestApp, card_id: i64) -> (i64, i64, i64) {
     row
 }
 
+/// Insert one review with explicit state/rating/interval/age.
+async fn insert_ab_review(
+    app: &common::TestApp,
+    student_id: i64,
+    card_id: i64,
+    rating: i64,
+    state_before: &str,
+    interval_before: Option<i64>,
+    age_days: i64,
+) {
+    let reviewed_at = Utc::now() - chrono::Duration::days(age_days);
+    sqlx::query(
+        "INSERT INTO reviews (student_id, card_id, rating, reviewed_at, state_before, interval_before, stability_before) \
+         VALUES ($1, $2, $3, $4, $5, $6, 8.0)",
+    )
+    .bind(student_id)
+    .bind(card_id)
+    .bind(rating)
+    .bind(reviewed_at)
+    .bind(state_before)
+    .bind(interval_before)
+    .execute(&app.db)
+    .await
+    .expect("insert ab review");
+}
+
+fn find_bucket<'a>(body: &'a Value, name: &str) -> &'a Value {
+    body["buckets"]
+        .as_array()
+        .expect("buckets")
+        .iter()
+        .find(|b| b["bucket"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("bucket {name} present in {body}"))
+}
+
+/// Answer buttons cross-tab by state bucket × rating (relearning folds into
+/// learning; review splits by interval at 21 days).
+#[tokio::test]
+async fn answer_buttons_buckets_by_state_and_rating() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    insert_ab_review(&app, uid, card, 3, "learning", None, 0).await; // learning.good
+    insert_ab_review(&app, uid, card, 4, "review", Some(10), 0).await; // young.easy
+    insert_ab_review(&app, uid, card, 2, "review", Some(30), 0).await; // mature.hard
+    insert_ab_review(&app, uid, card, 1, "relearning", None, 0).await; // learning.again
+
+    let (status, body) = get(&app, "/stats/answer-buttons?period=all", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let learning = find_bucket(&body, "learning");
+    assert_eq!(learning["good"].as_i64(), Some(1), "{body}");
+    assert_eq!(learning["again"].as_i64(), Some(1), "{body}");
+    let young = find_bucket(&body, "young");
+    assert_eq!(young["easy"].as_i64(), Some(1), "{body}");
+    let mature = find_bucket(&body, "mature");
+    assert_eq!(mature["hard"].as_i64(), Some(1), "{body}");
+}
+
+/// New (first-time) reviews are excluded; a deck filter narrows every bucket.
+#[tokio::test]
+async fn answer_buttons_excludes_new_and_applies_filters() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+    let (deck_id, _, _) = card_context(&app, card).await;
+
+    insert_ab_review(&app, uid, card, 3, "new", None, 0).await; // excluded
+    insert_ab_review(&app, uid, card, 3, "review", Some(5), 0).await; // young.good
+
+    let (_, body) = get(&app, "/stats/answer-buttons?period=all", &token).await;
+    let total: i64 = body["buckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| {
+            ["again", "hard", "good", "easy"]
+                .iter()
+                .map(|k| b[k].as_i64().unwrap())
+                .sum::<i64>()
+        })
+        .sum();
+    assert_eq!(total, 1, "new is excluded, only the review counts: {body}");
+
+    // Non-matching deck filter → all zero.
+    let (_, none) = get(
+        &app,
+        &format!("/stats/answer-buttons?period=all&deck_id=999999"),
+        &token,
+    )
+    .await;
+    assert_eq!(find_bucket(&none, "young")["good"].as_i64(), Some(0), "{none}");
+
+    // Matching deck filter → the review counts.
+    let (_, ok) = get(
+        &app,
+        &format!("/stats/answer-buttons?period=all&deck_id={deck_id}"),
+        &token,
+    )
+    .await;
+    assert_eq!(find_bucket(&ok, "young")["good"].as_i64(), Some(1), "{ok}");
+}
+
+/// The 3-month and 1-year ranges bound `reviewed_at`.
+#[tokio::test]
+async fn answer_buttons_year_and_three_month_ranges() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 3, 0).await;
+
+    insert_ab_review(&app, uid, card, 3, "review", Some(5), 10).await; // within 3m + 1y
+    insert_ab_review(&app, uid, card, 3, "review", Some(5), 200).await; // only within 1y
+
+    let sum = |body: &Value| -> i64 {
+        body["buckets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                ["again", "hard", "good", "easy"]
+                    .iter()
+                    .map(|k| b[k].as_i64().unwrap())
+                    .sum::<i64>()
+            })
+            .sum()
+    };
+
+    let (_, three) = get(&app, "/stats/answer-buttons?period=threemonths", &token).await;
+    assert_eq!(sum(&three), 1, "{three}");
+    let (_, year) = get(&app, "/stats/answer-buttons?period=year", &token).await;
+    assert_eq!(sum(&year), 2, "{year}");
+    let (_, all) = get(&app, "/stats/answer-buttons?period=all", &token).await;
+    assert_eq!(sum(&all), 2, "{all}");
+}
+
 /// US-10.3 — retention overall + daily series.
 #[tokio::test]
 async fn retention_reports_overall_and_series() {

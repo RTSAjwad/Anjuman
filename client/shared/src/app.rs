@@ -17,11 +17,11 @@ use serde::{Deserialize, Serialize};
 
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, Permissions, UserResponse};
 use anjuman_contracts::analytics::{
-    ActivityStats, AnswerButtonCounts, AttentionStudent, Breakdown, CardDifficultyReport,
-    CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint, DashboardResponse,
-    DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount, IntervalStats, RetentionPoint,
-    RetentionStats, StatBucket, StateReviewCounts, StatsBundle, StatsPeriodSummary, StatsSummary,
-    StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
+    ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, AttentionStudent,
+    Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard,
+    DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount,
+    IntervalStats, RetentionPoint, RetentionStats, StatBucket, StateReviewCounts, StatsBundle,
+    StatsPeriodSummary, StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
@@ -121,6 +121,10 @@ pub enum StatsPeriod {
     Today,
     #[default]
     Month,
+    /// ~90 days back (Anki's "3 months").
+    ThreeMonths,
+    /// ~365 days back (Anki's "1 year").
+    Year,
     All,
 }
 
@@ -131,6 +135,8 @@ impl StatsPeriod {
         match self {
             Self::Today => "today",
             Self::Month => "month",
+            Self::ThreeMonths => "threemonths",
+            Self::Year => "year",
             Self::All => "all",
         }
     }
@@ -251,6 +257,8 @@ pub struct Model {
     pub stats: Option<StatsSummary>,
     /// All three periods for one filter (from `GET /stats/bundle`), if loaded.
     pub stats_bundle: Option<StatsBundle>,
+    /// Anki's grouped answer-buttons crosstab (from `GET /stats/answer-buttons`).
+    pub answer_buttons_stats: Option<AnswerButtonsStats>,
     /// A human-readable error from the last stats request, if any.
     pub stats_error: Option<String>,
     /// The caller's interval/stability/difficulty stats (from `GET /stats/intervals`).
@@ -697,6 +705,11 @@ pub enum Event {
     StatsBundleRequested {
         filter: StatsFilter,
     },
+    /// Fetch Anki's grouped answer-buttons crosstab (`GET /stats/answer-buttons`).
+    AnswerButtonsRequested {
+        period: StatsPeriod,
+        filter: StatsFilter,
+    },
     /// Fetch the caller's interval/stability/difficulty stats (`GET /stats/intervals`).
     IntervalsRequested,
     /// Fetch the caller's retention stats (`GET /stats/retention`).
@@ -949,6 +962,12 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    AnswerButtonsResult(
+        #[facet(opaque)] crux_http::Result<crux_http::Response<AnswerButtonsStats>>,
+    ),
+
+    #[serde(skip)]
+    #[facet(skip)]
     IntervalsResult(#[facet(opaque)] crux_http::Result<crux_http::Response<IntervalStats>>),
 
     #[serde(skip)]
@@ -1187,6 +1206,8 @@ pub struct ViewModel {
     pub stats: Option<StatsSummaryView>,
     /// All three periods for one filter, if loaded.
     pub stats_bundle: Option<StatsBundleView>,
+    /// Anki's grouped answer-buttons crosstab, if loaded.
+    pub answer_buttons_stats: Option<AnswerButtonsStatsView>,
     /// A human-readable error from the last stats request, if any.
     pub stats_error: Option<String>,
     /// The caller's interval/stability/difficulty stats, if loaded.
@@ -2229,6 +2250,45 @@ impl From<&StatsBundle> for StatsBundleView {
     }
 }
 
+/// One section of the grouped answer-buttons chart (Facet mirror of
+/// `AnswerButtonBucket`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct AnswerButtonBucketView {
+    pub bucket: String,
+    pub again: i64,
+    pub hard: i64,
+    pub good: i64,
+    pub easy: i64,
+}
+
+impl From<&AnswerButtonBucket> for AnswerButtonBucketView {
+    fn from(b: &AnswerButtonBucket) -> Self {
+        AnswerButtonBucketView {
+            bucket: b.bucket.clone(),
+            again: b.again,
+            hard: b.hard,
+            good: b.good,
+            easy: b.easy,
+        }
+    }
+}
+
+/// Grouped answer-buttons chart data (Facet mirror of `AnswerButtonsStats`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct AnswerButtonsStatsView {
+    pub period: String,
+    pub buckets: Vec<AnswerButtonBucketView>,
+}
+
+impl From<&AnswerButtonsStats> for AnswerButtonsStatsView {
+    fn from(s: &AnswerButtonsStats) -> Self {
+        AnswerButtonsStatsView {
+            period: s.period.as_str().to_string(),
+            buckets: s.buckets.iter().map(AnswerButtonBucketView::from).collect(),
+        }
+    }
+}
+
 /// A histogram bucket (Facet mirror of `StatBucket`).
 #[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
 pub struct StatBucketView {
@@ -3100,6 +3160,7 @@ impl crux_core::App for Anjuman {
                 model.analytics_error = None;
                 model.stats = None;
                 model.stats_bundle = None;
+                model.answer_buttons_stats = None;
                 model.stats_error = None;
                 model.interval_stats = None;
                 model.interval_stats_error = None;
@@ -4132,6 +4193,46 @@ impl crux_core::App for Anjuman {
 
             Event::StatsBundleResult(Err(e)) => {
                 model.stats_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::AnswerButtonsRequested { period, filter } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_extra_error = None;
+                let mut url = format!(
+                    "{API_URL}/stats/answer-buttons?period={}",
+                    period.as_str()
+                );
+                if let Some(deck_id) = filter.deck_id {
+                    url.push_str(&format!("&deck_id={deck_id}"));
+                }
+                if let Some(nt) = filter.note_type_id {
+                    url.push_str(&format!("&note_type_id={nt}"));
+                }
+                if let Some(tag) = &filter.tag {
+                    if !tag.is_empty() {
+                        url.push_str(&format!("&tag={}", urlencoding(tag)));
+                    }
+                }
+                Http::get(url)
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::AnswerButtonsResult)
+            }
+
+            Event::AnswerButtonsResult(Ok(mut response)) => {
+                model.answer_buttons_stats =
+                    Some(response.take_body().expect("answer buttons has a body"));
+                model.stats_extra_error = None;
+                render::render()
+            }
+
+            Event::AnswerButtonsResult(Err(e)) => {
+                model.stats_extra_error = Some(e.to_string());
                 render::render()
             }
 
@@ -5665,6 +5766,10 @@ impl crux_core::App for Anjuman {
                 analytics_error: model.analytics_error.clone(),
                 stats: model.stats.as_ref().map(StatsSummaryView::from),
                 stats_bundle: model.stats_bundle.as_ref().map(StatsBundleView::from),
+                answer_buttons_stats: model
+                    .answer_buttons_stats
+                    .as_ref()
+                    .map(AnswerButtonsStatsView::from),
                 stats_error: model.stats_error.clone(),
                 interval_stats: model.interval_stats.as_ref().map(IntervalStatsView::from),
                 interval_stats_error: model.interval_stats_error.clone(),
@@ -5732,6 +5837,7 @@ impl crux_core::App for Anjuman {
                 analytics_error: None,
                 stats: None,
                 stats_bundle: None,
+                answer_buttons_stats: None,
                 stats_error: None,
                 interval_stats: None,
                 interval_stats_error: None,
@@ -10130,6 +10236,79 @@ mod tests {
         assert_eq!(b.all.reviews, 200);
         assert_eq!(b.card_counts.total, 20);
         assert_eq!(b.all.period, "all");
+    }
+
+    fn answer_buttons_stats() -> AnswerButtonsStats {
+        AnswerButtonsStats {
+            period: anjuman_contracts::analytics::StatsPeriod::Month,
+            buckets: vec![
+                AnswerButtonBucket {
+                    bucket: "learning".to_string(),
+                    again: 1,
+                    hard: 2,
+                    good: 3,
+                    easy: 0,
+                },
+                AnswerButtonBucket {
+                    bucket: "young".to_string(),
+                    again: 0,
+                    hard: 0,
+                    good: 4,
+                    easy: 1,
+                },
+                AnswerButtonBucket {
+                    bucket: "mature".to_string(),
+                    again: 0,
+                    hard: 0,
+                    good: 2,
+                    easy: 2,
+                },
+            ],
+        }
+    }
+
+    /// `AnswerButtonsRequested` emits `GET /stats/answer-buttons` with period +
+    /// folded filter.
+    #[test]
+    fn answer_buttons_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::AnswerButtonsRequested {
+                period: StatsPeriod::Year,
+                filter: StatsFilter {
+                    deck_id: Some(3),
+                    note_type_id: None,
+                    tag: Some("bio".to_string()),
+                },
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                let url = req.operation.url.as_str();
+                assert!(
+                    url.starts_with("http://127.0.0.1:3000/stats/answer-buttons?period=year"),
+                    "{url}"
+                );
+                assert!(url.contains("deck_id=3"), "{url}");
+                assert!(url.contains("tag=bio"), "{url}");
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `AnswerButtonsResult(Ok)` populates `view.answer_buttons_stats`.
+    #[test]
+    fn answer_buttons_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(answer_buttons_stats()).build();
+        let _ = update(Event::AnswerButtonsResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let s = vm.answer_buttons_stats.expect("answer_buttons_stats");
+        assert_eq!(s.period, "month");
+        assert_eq!(s.buckets.len(), 3);
+        assert_eq!(s.buckets[1].bucket, "young");
+        assert_eq!(s.buckets[1].good, 4);
     }
 
     fn interval_stats() -> IntervalStats {

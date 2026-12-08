@@ -156,24 +156,30 @@ pub struct AttentionStudent {
 // Single-user statistics (US-10.1)
 // ---------------------------------------------------------------------------
 
-/// The time window a single-user stats summary covers (Anki's Today /
-/// This Month / All Time toggle).
+/// The time window a single-user stats summary covers (Anki's stats-range
+/// toggle: Today / This Month / 3 Months / 1 Year / All Time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum StatsPeriod {
     Today,
     Month,
+    /// ~90 days back (Anki's "3 months").
+    ThreeMonths,
+    /// ~365 days back (Anki's "1 year").
+    Year,
     All,
 }
 
 impl StatsPeriod {
-    /// Parse a `period` query value (`today`/`month`/`all`).
+    /// Parse a `period` query value (`today`/`month`/`threemonths`/`year`/`all`).
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "today" => Some(Self::Today),
             "month" => Some(Self::Month),
+            "threemonths" | "3months" | "three_months" => Some(Self::ThreeMonths),
+            "year" | "1year" => Some(Self::Year),
             "all" => Some(Self::All),
             _ => None,
         }
@@ -185,6 +191,8 @@ impl StatsPeriod {
         match self {
             Self::Today => "today",
             Self::Month => "month",
+            Self::ThreeMonths => "threemonths",
+            Self::Year => "year",
             Self::All => "all",
         }
     }
@@ -278,6 +286,30 @@ pub struct StatsBundle {
     pub today: StatsPeriodSummary,
     pub month: StatsPeriodSummary,
     pub all: StatsPeriodSummary,
+}
+
+/// One section of Anki's grouped answer-buttons chart: reviews bucketed by the
+/// card's state (`learning` / `young` / `mature`), split by answer button.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AnswerButtonBucket {
+    /// `"learning"` (incl. relearning) | `"young"` | `"mature"`.
+    pub bucket: String,
+    pub again: i64,
+    pub hard: i64,
+    pub good: i64,
+    pub easy: i64,
+}
+
+/// Anki's grouped "Answer buttons" chart data (US-10.x). Reviews within the
+/// period are cross-tabbed by `state` bucket × answer button; `new` (first-time)
+/// reviews are excluded, matching Anki. `buckets` is fixed-order
+/// `[learning, young, mature]`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AnswerButtonsStats {
+    pub period: StatsPeriod,
+    pub buckets: Vec<AnswerButtonBucket>,
 }
 
 /// A single histogram bucket: a value (e.g. interval days, stability days,

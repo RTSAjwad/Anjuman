@@ -22,9 +22,9 @@ use sqlx::FromRow;
 use std::str::FromStr;
 
 use anjuman_contracts::analytics::{
-    ActivityStats, AnswerButtonCounts, CardStateCounts, DayCount, ExportResponse, HourCount,
-    IntervalStats, RetentionPoint, RetentionStats, StatBucket, StatsBundle, StatsPeriod,
-    StatsPeriodSummary, StatsSummary, StateReviewCounts, TrendPoint,
+    ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, CardStateCounts,
+    DayCount, ExportResponse, HourCount, IntervalStats, RetentionPoint, RetentionStats, StatBucket,
+    StatsBundle, StatsPeriod, StatsPeriodSummary, StatsSummary, StateReviewCounts, TrendPoint,
 };
 
 use crate::{auth::AuthUser, state::AppState};
@@ -153,6 +153,8 @@ fn period_start(
     match period {
         StatsPeriod::Today => Some(start_of_today(today)),
         StatsPeriod::Month => Some(start_of_month(today)),
+        StatsPeriod::ThreeMonths => Some(start_of_today(today) - Duration::days(90)),
+        StatsPeriod::Year => Some(start_of_today(today) - Duration::days(365)),
         StatsPeriod::All => None,
     }
 }
@@ -733,6 +735,95 @@ pub async fn export(
         filename: format!("anjuman-stats-{}.csv", period.as_str()),
         csv,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Answer buttons (grouped by state bucket)
+// ---------------------------------------------------------------------------
+
+#[derive(FromRow)]
+struct BucketRatingRow {
+    bucket: String,
+    rating: i64,
+    count: i64,
+}
+
+/// `GET /stats/answer-buttons` — Anki's grouped answer-buttons chart: reviews
+/// within the period cross-tabbed by state bucket (learning/young/mature) ×
+/// button. `new` (first-time) reviews are excluded; relearning folds into
+/// learning; review cards split by `interval_before` (>= 21d = mature).
+pub async fn answer_buttons(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<StatsQuery>,
+) -> Result<Json<AnswerButtonsStats>, (StatusCode, &'static str)> {
+    let period = parse_period(params.period.as_deref())?;
+    let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+    let today = today_label(Utc::now(), hour, parse_tz(&tz_str));
+    let since = period_start(period, today);
+
+    let rows: Vec<BucketRatingRow> = sqlx::query_as(
+        "SELECT \
+            CASE \
+                WHEN r.state_before IN ('learning', 'relearning') THEN 'learning' \
+                WHEN r.state_before = 'review' AND COALESCE(r.interval_before, 0) < 21 THEN 'young' \
+                ELSE 'mature' \
+            END AS bucket, \
+            r.rating AS rating, \
+            COUNT(*) AS count \
+         FROM reviews r \
+         JOIN cards c ON c.id = r.card_id \
+         JOIN notes n ON n.id = c.note_id \
+         WHERE r.student_id = $1 \
+           AND ($2::timestamptz IS NULL OR r.reviewed_at >= $2) \
+           AND ($3::bigint IS NULL OR c.deck_id = $3) \
+           AND ($4::bigint IS NULL OR n.note_type_id = $4) \
+           AND ($5::text IS NULL OR EXISTS ( \
+                SELECT 1 FROM note_tags nt JOIN tags tg ON tg.id = nt.tag_id \
+                WHERE nt.note_id = n.id AND tg.name = $5)) \
+           AND r.state_before <> 'new' \
+         GROUP BY bucket, r.rating",
+    )
+    .bind(claims.sub)
+    .bind(since)
+    .bind(params.deck_id)
+    .bind(params.note_type_id)
+    .bind(params.tag.as_deref())
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    // Fixed order [learning, young, mature], each with all four buttons (zeros
+    // where absent).
+    let mut buckets = vec![
+        AnswerButtonBucket {
+            bucket: "learning".to_string(),
+            ..Default::default()
+        },
+        AnswerButtonBucket {
+            bucket: "young".to_string(),
+            ..Default::default()
+        },
+        AnswerButtonBucket {
+            bucket: "mature".to_string(),
+            ..Default::default()
+        },
+    ];
+
+    for row in rows {
+        let Some(b) = buckets.iter_mut().find(|b| b.bucket == row.bucket) else {
+            continue;
+        };
+        match row.rating {
+            1 => b.again = row.count,
+            2 => b.hard = row.count,
+            3 => b.good = row.count,
+            4 => b.easy = row.count,
+            _ => {}
+        }
+    }
+
+    Ok(Json(AnswerButtonsStats { period, buckets }))
 }
 
 #[cfg(test)]
