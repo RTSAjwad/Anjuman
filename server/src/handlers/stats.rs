@@ -500,6 +500,30 @@ pub async fn intervals(
     )
     .await?;
 
+    // Anki-parity "Difficulty" graph: stored FSRS difficulty D (1..=10)
+    // normalized to 0..=100% via (D - 1) / 9 * 100, in 1% bins (100 folds to
+    // 99). Only memory-state cards (review/relearning with stability > 0).
+    let difficulty_percent_distribution = fetch_distribution(
+        &state.db,
+        claims.sub,
+        "SELECT GREATEST(0, LEAST(99, FLOOR((difficulty - 1.0) / 9.0 * 100.0)))::bigint AS value, \
+                COUNT(*) AS count \
+         FROM student_card_states \
+         WHERE student_id = $1 AND state IN ('review', 'relearning') AND stability > 0 \
+         GROUP BY value ORDER BY value",
+    )
+    .await?;
+
+    let difficulty_median_percent: f64 = sqlx::query_scalar(
+        "SELECT COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY (difficulty - 1.0) / 9.0 * 100.0), 0)::float8 \
+         FROM student_card_states \
+         WHERE student_id = $1 AND state IN ('review', 'relearning') AND stability > 0",
+    )
+    .bind(claims.sub)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
     let interval_trend = fetch_trend(
         &state.db,
         claims.sub,
@@ -524,6 +548,8 @@ pub async fn intervals(
         interval_distribution,
         stability_distribution,
         difficulty_distribution,
+        difficulty_percent_distribution,
+        difficulty_median_percent,
         interval_trend,
         stability_trend,
     }))

@@ -1162,3 +1162,59 @@ async fn retrievability_empty() {
     assert_eq!(body["sum_by_card"].as_f64(), Some(0.0), "{body}");
     assert_eq!(body["sum_by_note"].as_f64(), Some(0.0), "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// Difficulty percent histogram (US-10.2 extension)
+// ---------------------------------------------------------------------------
+
+/// Normalized difficulty (D-1)/9*100 → 1% bins + median, memory-state cards only.
+#[tokio::test]
+async fn difficulty_percent_distribution_and_median() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+
+    let c1 = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let c2 = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    // Excluded: not a memory-state card (state 'new', stability 0).
+    let _c3 = seed_studiable_card(&app, uid, "new", 0, 0, 0).await;
+
+    // (D-1)/9*100: D=4.555 → 39.5% (bin 39); D=8.155 → 79.5% (bin 79); median 59.5.
+    set_memory_state(&app, uid, c1, "review", 10.0, 4.555, None).await;
+    set_memory_state(&app, uid, c2, "review", 10.0, 8.155, None).await;
+
+    let (status, body) = get(&app, "/stats/intervals", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let dist = body["difficulty_percent_distribution"]
+        .as_array()
+        .expect("difficulty_percent_distribution");
+    let bin = |v: i64| {
+        dist.iter()
+            .find(|b| b["value"].as_i64() == Some(v))
+            .and_then(|b| b["count"].as_i64())
+            .unwrap_or(0)
+    };
+    assert_eq!(bin(39), 1, "{body}");
+    assert_eq!(bin(79), 1, "{body}");
+
+    let median = body["difficulty_median_percent"].as_f64().unwrap();
+    assert!((median - 59.5).abs() < 1.0, "median {median}: {body}");
+}
+
+/// No memory-state cards → empty percent distribution and median 0.
+#[tokio::test]
+async fn difficulty_percent_empty() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (_uid, token) = create_user(&app, UserRole::Student).await;
+
+    let (status, body) = get(&app, "/stats/intervals", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["difficulty_percent_distribution"].as_array().unwrap().len(),
+        0,
+        "{body}"
+    );
+    assert_eq!(body["difficulty_median_percent"].as_f64(), Some(0.0), "{body}");
+}

@@ -399,6 +399,12 @@ pub struct IntervalStats {
     pub stability_distribution: Vec<StatBucket>,
     /// Current difficulty distribution (rounded difficulty → card count).
     pub difficulty_distribution: Vec<StatBucket>,
+    /// Per-card FSRS difficulty **normalized to 0–100%** in 1% buckets
+    /// (`floor((D-1)/9*100)`, `0..=99`; `100` folds to `99`), sparse ascending
+    /// — matches Anki's `state.difficulty()*100`.
+    pub difficulty_percent_distribution: Vec<StatBucket>,
+    /// Median of the normalized difficulty percentages (`0..=100`).
+    pub difficulty_median_percent: f64,
     /// Average pre-review interval per review day.
     pub interval_trend: Vec<TrendPoint>,
     /// Average pre-review stability per review day.

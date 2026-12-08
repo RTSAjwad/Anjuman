@@ -194,6 +194,7 @@ Time) and, for some boxes, **chart mode**. Both are reproduced.
 | Interval trend over time | 🟡 | server+core done via stored `interval_before` snapshots (D2, US-10.2); shell pending |
 | Stability distribution / difficulty distribution | 🟡 | `GET /stats/intervals` (`stability_distribution`/`difficulty_distribution`); shell pending |
 | Stability trend over time | 🟡 | server+core done via stored `stability_before` snapshots (D2, US-10.2); shell pending |
+| **Difficulty percent histogram** (normalized 0–100%, 1% bins) + median | ✅ | `GET /stats/intervals` (`difficulty_percent_distribution`/`difficulty_median_percent`) — `(D−1)/9·100`, memory-state cards; shell bins pending (US-10.2, `CARVEOUT_DIFFICULTY.md`) |
 | **Ease trend / ease distribution** | ⚪ | **SM-2 only** — no FSRS equivalent |
 
 ### 4.6 Retention

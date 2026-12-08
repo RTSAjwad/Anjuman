@@ -2487,6 +2487,8 @@ pub struct IntervalStatsView {
     pub interval_distribution: Vec<StatBucketView>,
     pub stability_distribution: Vec<StatBucketView>,
     pub difficulty_distribution: Vec<StatBucketView>,
+    pub difficulty_percent_distribution: Vec<StatBucketView>,
+    pub difficulty_median_percent: f64,
     pub interval_trend: Vec<TrendPointView>,
     pub stability_trend: Vec<TrendPointView>,
 }
@@ -2509,6 +2511,12 @@ impl From<&IntervalStats> for IntervalStatsView {
                 .iter()
                 .map(StatBucketView::from)
                 .collect(),
+            difficulty_percent_distribution: s
+                .difficulty_percent_distribution
+                .iter()
+                .map(StatBucketView::from)
+                .collect(),
+            difficulty_median_percent: s.difficulty_median_percent,
             interval_trend: s.interval_trend.iter().map(TrendPointView::from).collect(),
             stability_trend: s.stability_trend.iter().map(TrendPointView::from).collect(),
         }
@@ -10919,6 +10927,11 @@ mod tests {
             interval_distribution: vec![StatBucket { value: 10, count: 3 }],
             stability_distribution: vec![StatBucket { value: 8, count: 2 }],
             difficulty_distribution: vec![StatBucket { value: 5, count: 4 }],
+            difficulty_percent_distribution: vec![
+                StatBucket { value: 39, count: 1 },
+                StatBucket { value: 79, count: 1 },
+            ],
+            difficulty_median_percent: 59.0,
             interval_trend: vec![TrendPoint {
                 date: "2026-12-07".to_string(),
                 average: 6.5,
@@ -10961,6 +10974,10 @@ mod tests {
         assert_eq!(s.interval_distribution[0].count, 3);
         assert_eq!(s.stability_distribution[0].value, 8);
         assert_eq!(s.difficulty_distribution[0].value, 5);
+        assert_eq!(s.difficulty_percent_distribution.len(), 2);
+        assert_eq!(s.difficulty_percent_distribution[0].value, 39);
+        assert_eq!(s.difficulty_percent_distribution[1].count, 1);
+        assert!((s.difficulty_median_percent - 59.0).abs() < 1e-9);
         assert_eq!(s.interval_trend[0].average, 6.5);
         assert_eq!(s.stability_trend[0].average, 7.25);
     }

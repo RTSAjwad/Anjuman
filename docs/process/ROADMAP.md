@@ -2909,6 +2909,15 @@ period toggle, and answer-button/state histograms from `view.stats`.
       `apply_review_records_interval_and_stability_snapshots`; `shared`:
       `intervals_requested_emits_get`, `intervals_result_populates_view`,
       `intervals_error_surfaces`.)*
+- [x] **Anki-parity difficulty percent histogram** (finishes the Difficulty card):
+      `GET /stats/intervals` also returns `difficulty_percent_distribution`
+      (per-card FSRS difficulty normalized to 0–100% via `(D−1)/9·100`, 1% bins
+      `0..=99`, `100`→`99`) and `difficulty_median_percent` (median normalized
+      %). Card scope = memory-state cards (`review`/`relearning`, `stability >
+      0`). Carve-out: [`docs/client/CARVEOUT_DIFFICULTY.md`](../client/CARVEOUT_DIFFICULTY.md).
+      *(Tests: `difficulty_percent_distribution_and_median`,
+      `difficulty_percent_empty`; core view extended in
+      `intervals_result_populates_view`.)*
 
 **Status — core + server done (2026-12); shell pending.** `GET /stats/intervals
 and the core surface are implemented and tested. Rendering the interval/stability
