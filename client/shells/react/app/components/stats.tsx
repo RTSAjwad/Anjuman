@@ -1032,11 +1032,22 @@ function calendarBlue(count: number, max: number): string {
 }
 
 type CalendarCell = {
+  iso: string
   day: number
   month: number
   weekday: number
   count: number
 } | null
+
+type CalendarHover = {
+  x: number
+  top: number
+  bottom: number
+  weekday: number
+  day: number
+  month: number
+  count: number
+}
 
 // Anki's Calendar heatmap: one cell per day, laid out week-column by
 // weekday-row (Sunday-first), coloured by review count on a sqrt blue scale.
@@ -1047,6 +1058,7 @@ function CalendarCard({ stats, year, onYear }: {
   year: number
   onYear: (y: number) => void
 }) {
+  const [hovered, setHovered] = useState<CalendarHover | null>(null)
   const counts = new Map<string, number>()
   for (const d of stats?.daily ?? []) {
     counts.set(d.date, Number(d.reviews))
@@ -1072,9 +1084,10 @@ function CalendarCard({ stats, year, onYear }: {
     const date = new Date(year, 0, 1 + i)
     const month = date.getMonth()
     const day = date.getDate()
-    const count = counts.get(isoDate(year, month, day)) ?? 0
+    const iso = isoDate(year, month, day)
+    const count = counts.get(iso) ?? 0
     if (count > maxCount) maxCount = count
-    cells.push({ day, month, weekday: date.getDay(), count })
+    cells.push({ iso, day, month, weekday: date.getDay(), count })
   }
   while (cells.length % 7 !== 0) cells.push(null)
   const cols = cells.length / 7
@@ -1113,35 +1126,72 @@ function CalendarCard({ stats, year, onYear }: {
         ) : !hasAnyData ? (
           <p className="text-sm text-muted-foreground">No reviews yet.</p>
         ) : (
-          <div
-            className="grid gap-[2px]"
-            style={{
-              gridTemplateColumns: `auto repeat(${cols}, minmax(0, 1fr))`,
-              gridTemplateRows: "repeat(7, auto)",
-              gridAutoFlow: "column",
-            }}
-          >
-            {WEEKDAY_LETTERS.map((letter, i) => (
-              <span
-                key={`w${i}`}
-                className="flex items-center justify-center pr-1 text-[10px] leading-none text-muted-foreground"
-              >
-                {letter}
-              </span>
-            ))}
-            {cells.map((cell, i) =>
-              cell === null ? (
-                <span key={i} />
-              ) : (
+          <>
+            <div
+              className="grid gap-[2px]"
+              style={{
+                gridTemplateColumns: `auto repeat(${cols}, minmax(0, 1fr))`,
+                gridTemplateRows: "repeat(7, auto)",
+                gridAutoFlow: "column",
+              }}
+              onMouseLeave={() => setHovered(null)}
+            >
+              {WEEKDAY_LETTERS.map((letter, i) => (
                 <span
-                  key={i}
-                  title={`${WEEKDAY_NAMES[cell.weekday]}, ${cell.day} ${MONTH_NAMES[cell.month]} ${year}\n${cell.count} review${cell.count === 1 ? "" : "s"}`}
-                  className={cn("aspect-square rounded-[2px]", cell.count === 0 && "bg-muted")}
-                  style={cell.count > 0 ? { backgroundColor: calendarBlue(cell.count, maxCount) } : undefined}
-                />
-              ),
-            )}
-          </div>
+                  key={`w${i}`}
+                  className="flex items-center justify-center pr-1 text-[10px] leading-none text-muted-foreground"
+                >
+                  {letter}
+                </span>
+              ))}
+              {cells.map((cell, i) =>
+                cell === null ? (
+                  <span key={i} />
+                ) : (
+                  <span
+                    key={i}
+                    data-date={cell.iso}
+                    data-count={cell.count}
+                    onMouseEnter={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect()
+                      setHovered({
+                        x: Math.min(Math.max(r.left + r.width / 2, 110), window.innerWidth - 110),
+                        top: r.top,
+                        bottom: r.bottom,
+                        weekday: cell.weekday,
+                        day: cell.day,
+                        month: cell.month,
+                        count: cell.count,
+                      })
+                    }}
+                    className={cn(
+                      "aspect-square rounded-[2px] hover:ring-1 hover:ring-foreground/40",
+                      cell.count === 0 && "bg-muted",
+                    )}
+                    style={cell.count > 0 ? { backgroundColor: calendarBlue(cell.count, maxCount) } : undefined}
+                  />
+                ),
+              )}
+            </div>
+            {hovered ? (
+              <div
+                data-calendar-tooltip=""
+                className="pointer-events-none fixed z-50 whitespace-nowrap rounded-md border border-border bg-popover px-3 py-2 text-xs shadow-md"
+                style={
+                  hovered.top < 96
+                    ? { left: hovered.x, top: hovered.bottom + 8, transform: "translate(-50%, 0)" }
+                    : { left: hovered.x, top: hovered.top - 8, transform: "translate(-50%, -100%)" }
+                }
+              >
+                <div className="font-medium">
+                  {WEEKDAY_NAMES[hovered.weekday]}, {hovered.day} {MONTH_NAMES[hovered.month]} {year}
+                </div>
+                <div className="text-muted-foreground">
+                  {hovered.count} review{hovered.count === 1 ? "" : "s"}
+                </div>
+              </div>
+            ) : null}
+          </>
         )}
       </CardContent>
     </Card>

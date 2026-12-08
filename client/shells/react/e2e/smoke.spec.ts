@@ -78,6 +78,13 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await expect(page.getByText("Calendar", { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Previous year" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Next year" })).toBeVisible()
+
+  // Calendar hover: a day with reviews shows the date + count tooltip.
+  const reviewCell = page.locator('[data-count]:not([data-count="0"])').first()
+  await reviewCell.scrollIntoViewIfNeeded()
+  await reviewCell.hover()
+  await expect(page.locator("[data-calendar-tooltip]")).toBeVisible()
+  await page.mouse.move(0, 0)
   await shot(page, "teacher-stats")
 
   // Three cards share 1M/3M/1Y now; DOM order is
