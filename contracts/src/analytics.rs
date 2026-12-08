@@ -255,6 +255,31 @@ pub struct StatsSummary {
     pub card_counts: CardStateCounts,
 }
 
+/// One period's aggregate summary **without** `card_counts` (which is
+/// period-independent and supplied once by `StatsBundle`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct StatsPeriodSummary {
+    pub period: StatsPeriod,
+    pub reviews: i64,
+    pub time_spent_seconds: i64,
+    pub average_rating: f64,
+    pub answer_buttons: AnswerButtonCounts,
+    pub state_reviews: StateReviewCounts,
+}
+
+/// All three stats periods for one filter in a single response, so the shell can
+/// drive independent per-card period toggles with one fetch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct StatsBundle {
+    /// Current card-state snapshot — period-independent, provided once.
+    pub card_counts: CardStateCounts,
+    pub today: StatsPeriodSummary,
+    pub month: StatsPeriodSummary,
+    pub all: StatsPeriodSummary,
+}
+
 /// A single histogram bucket: a value (e.g. interval days, stability days,
 /// difficulty) and the number of cards/reviews in it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

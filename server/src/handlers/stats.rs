@@ -23,8 +23,8 @@ use std::str::FromStr;
 
 use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonCounts, CardStateCounts, DayCount, ExportResponse, HourCount,
-    IntervalStats, RetentionPoint, RetentionStats, StatBucket, StatsPeriod, StatsSummary,
-    StateReviewCounts, TrendPoint,
+    IntervalStats, RetentionPoint, RetentionStats, StatBucket, StatsBundle, StatsPeriod,
+    StatsPeriodSummary, StatsSummary, StateReviewCounts, TrendPoint,
 };
 
 use crate::{auth::AuthUser, state::AppState};
@@ -194,7 +194,7 @@ const CARD_SCOPE: &str = "FROM student_card_states scs \
             SELECT 1 FROM note_tags nt JOIN tags tg ON tg.id = nt.tag_id \
             WHERE nt.note_id = n.id AND tg.name = $4))";
 
-/// `GET /stats` — the caller's single-user statistics summary.
+/// `GET /stats` — the caller's single-user statistics summary for one period.
 pub async fn stats(
     AuthUser(claims): AuthUser,
     State(state): State<AppState>,
@@ -204,35 +204,100 @@ pub async fn stats(
     let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
     let today = today_label(Utc::now(), hour, parse_tz(&tz_str));
     let since = period_start(period, today);
-    let deck = params.deck_id;
-    let nt = params.note_type_id;
-    let tag = params.tag.clone();
 
+    let summary = summarize_period(
+        &state.db,
+        claims.sub,
+        period,
+        since,
+        params.deck_id,
+        params.note_type_id,
+        params.tag.as_deref(),
+    )
+    .await?;
+    let card_counts = card_counts(
+        &state.db,
+        claims.sub,
+        params.deck_id,
+        params.note_type_id,
+        params.tag.as_deref(),
+    )
+    .await?;
+
+    Ok(Json(StatsSummary {
+        period: summary.period,
+        reviews: summary.reviews,
+        time_spent_seconds: summary.time_spent_seconds,
+        average_rating: summary.average_rating,
+        answer_buttons: summary.answer_buttons,
+        state_reviews: summary.state_reviews,
+        card_counts,
+    }))
+}
+
+/// `GET /stats/bundle` — all three periods (today/month/all) for one filter in a
+/// single response, so the shell can drive independent per-card period toggles
+/// with one fetch. `card_counts` is period-independent and provided once.
+pub async fn stats_bundle(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<StatsQuery>,
+) -> Result<Json<StatsBundle>, (StatusCode, &'static str)> {
+    let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+    let today = today_label(Utc::now(), hour, parse_tz(&tz_str));
+    let (deck, nt, tag) = (params.deck_id, params.note_type_id, params.tag.as_deref());
+
+    let today_summary =
+        summarize_period(&state.db, claims.sub, StatsPeriod::Today, period_start(StatsPeriod::Today, today), deck, nt, tag)
+            .await?;
+    let month_summary =
+        summarize_period(&state.db, claims.sub, StatsPeriod::Month, period_start(StatsPeriod::Month, today), deck, nt, tag)
+            .await?;
+    let all_summary =
+        summarize_period(&state.db, claims.sub, StatsPeriod::All, None, deck, nt, tag).await?;
+    let card_counts = card_counts(&state.db, claims.sub, deck, nt, tag).await?;
+
+    Ok(Json(StatsBundle {
+        card_counts,
+        today: today_summary,
+        month: month_summary,
+        all: all_summary,
+    }))
+}
+
+/// The period-scoped aggregates for one `(period, filter)` — the shared core of
+/// both `stats()` and `stats_bundle()`.
+async fn summarize_period(
+    db: &sqlx::PgPool,
+    student_id: i64,
+    period: StatsPeriod,
+    since: Option<chrono::DateTime<Utc>>,
+    deck: Option<i64>,
+    nt: Option<i64>,
+    tag: Option<&str>,
+) -> Result<StatsPeriodSummary, (StatusCode, &'static str)> {
     let db_err = |_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error");
 
-    let reviews: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) {}",
-        REVIEW_SCOPE
-    ))
-    .bind(claims.sub)
-    .bind(since)
-    .bind(deck)
-    .bind(nt)
-    .bind(&tag)
-    .fetch_one(&state.db)
-    .await
-    .map_err(db_err)?;
+    let reviews: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", REVIEW_SCOPE))
+        .bind(student_id)
+        .bind(since)
+        .bind(deck)
+        .bind(nt)
+        .bind(tag)
+        .fetch_one(db)
+        .await
+        .map_err(db_err)?;
 
     let time_spent_seconds: i64 = sqlx::query_scalar(&format!(
         "SELECT CAST(COALESCE(SUM(r.response_time_ms), 0) / 1000 AS BIGINT) {}",
         REVIEW_SCOPE
     ))
-    .bind(claims.sub)
+    .bind(student_id)
     .bind(since)
     .bind(deck)
     .bind(nt)
-    .bind(&tag)
-    .fetch_one(&state.db)
+    .bind(tag)
+    .fetch_one(db)
     .await
     .map_err(db_err)?;
 
@@ -240,12 +305,12 @@ pub async fn stats(
         "SELECT COALESCE(AVG(CAST(r.rating AS REAL)), 0.0) {}",
         REVIEW_SCOPE
     ))
-    .bind(claims.sub)
+    .bind(student_id)
     .bind(since)
     .bind(deck)
     .bind(nt)
-    .bind(&tag)
-    .fetch_one(&state.db)
+    .bind(tag)
+    .fetch_one(db)
     .await
     .map_err(db_err)?;
 
@@ -253,12 +318,12 @@ pub async fn stats(
         "SELECT r.rating AS rating, COUNT(*) AS count {} GROUP BY r.rating",
         REVIEW_SCOPE
     ))
-    .bind(claims.sub)
+    .bind(student_id)
     .bind(since)
     .bind(deck)
     .bind(nt)
-    .bind(&tag)
-    .fetch_all(&state.db)
+    .bind(tag)
+    .fetch_all(db)
     .await
     .map_err(db_err)?;
 
@@ -277,12 +342,12 @@ pub async fn stats(
         "SELECT r.state_before AS state_before, COUNT(*) AS count {} GROUP BY r.state_before",
         REVIEW_SCOPE
     ))
-    .bind(claims.sub)
+    .bind(student_id)
     .bind(since)
     .bind(deck)
     .bind(nt)
-    .bind(&tag)
-    .fetch_all(&state.db)
+    .bind(tag)
+    .fetch_all(db)
     .await
     .map_err(db_err)?;
 
@@ -297,6 +362,24 @@ pub async fn stats(
         }
     }
 
+    Ok(StatsPeriodSummary {
+        period,
+        reviews,
+        time_spent_seconds,
+        average_rating: round2(average_rating),
+        answer_buttons,
+        state_reviews,
+    })
+}
+
+/// Current exclusive card-state counts for one filter (period-independent).
+async fn card_counts(
+    db: &sqlx::PgPool,
+    student_id: i64,
+    deck: Option<i64>,
+    nt: Option<i64>,
+    tag: Option<&str>,
+) -> Result<CardStateCounts, (StatusCode, &'static str)> {
     let counts: CardCountRow = sqlx::query_as(&format!(
         "SELECT \
             COUNT(*) FILTER (WHERE NOT scs.suspended AND scs.buried_at IS NULL AND scs.state = 'new') AS new_count, \
@@ -312,33 +395,25 @@ pub async fn stats(
          {}",
         CARD_SCOPE
     ))
-    .bind(claims.sub)
+    .bind(student_id)
     .bind(deck)
     .bind(nt)
-    .bind(&tag)
-    .fetch_one(&state.db)
+    .bind(tag)
+    .fetch_one(db)
     .await
-    .map_err(db_err)?;
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
 
-    Ok(Json(StatsSummary {
-        period,
-        reviews,
-        time_spent_seconds,
-        average_rating: round2(average_rating),
-        answer_buttons,
-        state_reviews,
-        card_counts: CardStateCounts {
-            new_count: counts.new_count,
-            learning: counts.learning_count,
-            review: counts.young_count + counts.mature_count,
-            relearning: counts.relearning_count,
-            young: counts.young_count,
-            mature: counts.mature_count,
-            suspended: counts.suspended_count,
-            buried: counts.buried_count,
-            total: counts.total_count,
-        },
-    }))
+    Ok(CardStateCounts {
+        new_count: counts.new_count,
+        learning: counts.learning_count,
+        review: counts.young_count + counts.mature_count,
+        relearning: counts.relearning_count,
+        young: counts.young_count,
+        mature: counts.mature_count,
+        suspended: counts.suspended_count,
+        buried: counts.buried_count,
+        total: counts.total_count,
+    })
 }
 
 // ---------------------------------------------------------------------------

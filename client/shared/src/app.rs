@@ -20,8 +20,8 @@ use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonCounts, AttentionStudent, Breakdown, CardDifficultyReport,
     CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint, DashboardResponse,
     DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount, IntervalStats, RetentionPoint,
-    RetentionStats, StatBucket, StateReviewCounts, StatsSummary, StudentDetail, StudentStats,
-    StudentStatsWithEmail, TrendPoint,
+    RetentionStats, StatBucket, StateReviewCounts, StatsBundle, StatsPeriodSummary, StatsSummary,
+    StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
@@ -249,6 +249,8 @@ pub struct Model {
     pub analytics_error: Option<String>,
     /// The caller's single-user stats summary (from `GET /stats`), if loaded.
     pub stats: Option<StatsSummary>,
+    /// All three periods for one filter (from `GET /stats/bundle`), if loaded.
+    pub stats_bundle: Option<StatsBundle>,
     /// A human-readable error from the last stats request, if any.
     pub stats_error: Option<String>,
     /// The caller's interval/stability/difficulty stats (from `GET /stats/intervals`).
@@ -690,6 +692,11 @@ pub enum Event {
         period: StatsPeriod,
         filter: StatsFilter,
     },
+    /// Fetch all three periods (today/month/all) for one filter in one call
+    /// (`GET /stats/bundle`) — drives independent per-card period toggles.
+    StatsBundleRequested {
+        filter: StatsFilter,
+    },
     /// Fetch the caller's interval/stability/difficulty stats (`GET /stats/intervals`).
     IntervalsRequested,
     /// Fetch the caller's retention stats (`GET /stats/retention`).
@@ -938,6 +945,10 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    StatsBundleResult(#[facet(opaque)] crux_http::Result<crux_http::Response<StatsBundle>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
     IntervalsResult(#[facet(opaque)] crux_http::Result<crux_http::Response<IntervalStats>>),
 
     #[serde(skip)]
@@ -1174,6 +1185,8 @@ pub struct ViewModel {
     pub analytics_error: Option<String>,
     /// The caller's single-user stats summary, if loaded.
     pub stats: Option<StatsSummaryView>,
+    /// All three periods for one filter, if loaded.
+    pub stats_bundle: Option<StatsBundleView>,
     /// A human-readable error from the last stats request, if any.
     pub stats_error: Option<String>,
     /// The caller's interval/stability/difficulty stats, if loaded.
@@ -2170,6 +2183,52 @@ impl From<&StatsSummary> for StatsSummaryView {
     }
 }
 
+/// One period's aggregates without `card_counts` (Facet mirror of
+/// `StatsPeriodSummary`, used inside `StatsBundleView`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct StatsPeriodSummaryView {
+    pub period: String,
+    pub reviews: i64,
+    pub time_spent_seconds: i64,
+    pub average_rating: f64,
+    pub answer_buttons: AnswerButtonCountsView,
+    pub state_reviews: StateReviewCountsView,
+}
+
+impl From<&StatsPeriodSummary> for StatsPeriodSummaryView {
+    fn from(s: &StatsPeriodSummary) -> Self {
+        StatsPeriodSummaryView {
+            period: s.period.as_str().to_string(),
+            reviews: s.reviews,
+            time_spent_seconds: s.time_spent_seconds,
+            average_rating: s.average_rating,
+            answer_buttons: AnswerButtonCountsView::from(&s.answer_buttons),
+            state_reviews: StateReviewCountsView::from(&s.state_reviews),
+        }
+    }
+}
+
+/// All three stats periods for one filter + the shared card counts (Facet mirror
+/// of `StatsBundle`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Debug)]
+pub struct StatsBundleView {
+    pub card_counts: CardStateCountsView,
+    pub today: StatsPeriodSummaryView,
+    pub month: StatsPeriodSummaryView,
+    pub all: StatsPeriodSummaryView,
+}
+
+impl From<&StatsBundle> for StatsBundleView {
+    fn from(b: &StatsBundle) -> Self {
+        StatsBundleView {
+            card_counts: CardStateCountsView::from(&b.card_counts),
+            today: StatsPeriodSummaryView::from(&b.today),
+            month: StatsPeriodSummaryView::from(&b.month),
+            all: StatsPeriodSummaryView::from(&b.all),
+        }
+    }
+}
+
 /// A histogram bucket (Facet mirror of `StatBucket`).
 #[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
 pub struct StatBucketView {
@@ -3040,6 +3099,7 @@ impl crux_core::App for Anjuman {
                 model.student_detail = None;
                 model.analytics_error = None;
                 model.stats = None;
+                model.stats_bundle = None;
                 model.stats_error = None;
                 model.interval_stats = None;
                 model.interval_stats_error = None;
@@ -4031,6 +4091,46 @@ impl crux_core::App for Anjuman {
             }
 
             Event::StatsResult(Err(e)) => {
+                model.stats_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::StatsBundleRequested { filter } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_error = None;
+                let mut url = format!("{API_URL}/stats/bundle");
+                let mut sep = '?';
+                if let Some(deck_id) = filter.deck_id {
+                    url.push_str(&format!("{sep}deck_id={deck_id}"));
+                    sep = '&';
+                }
+                if let Some(nt) = filter.note_type_id {
+                    url.push_str(&format!("{sep}note_type_id={nt}"));
+                    sep = '&';
+                }
+                if let Some(tag) = &filter.tag {
+                    if !tag.is_empty() {
+                        url.push_str(&format!("{sep}tag={}", urlencoding(tag)));
+                    }
+                }
+                Http::get(url)
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::StatsBundleResult)
+            }
+
+            Event::StatsBundleResult(Ok(mut response)) => {
+                model.stats_bundle =
+                    Some(response.take_body().expect("stats bundle has a body"));
+                model.stats_error = None;
+                render::render()
+            }
+
+            Event::StatsBundleResult(Err(e)) => {
                 model.stats_error = Some(e.to_string());
                 render::render()
             }
@@ -5564,6 +5664,7 @@ impl crux_core::App for Anjuman {
                 student_detail: model.student_detail.as_ref().map(StudentDetailView::from),
                 analytics_error: model.analytics_error.clone(),
                 stats: model.stats.as_ref().map(StatsSummaryView::from),
+                stats_bundle: model.stats_bundle.as_ref().map(StatsBundleView::from),
                 stats_error: model.stats_error.clone(),
                 interval_stats: model.interval_stats.as_ref().map(IntervalStatsView::from),
                 interval_stats_error: model.interval_stats_error.clone(),
@@ -5630,6 +5731,7 @@ impl crux_core::App for Anjuman {
                 student_detail: None,
                 analytics_error: None,
                 stats: None,
+                stats_bundle: None,
                 stats_error: None,
                 interval_stats: None,
                 interval_stats_error: None,
@@ -9944,6 +10046,90 @@ mod tests {
         let _ = update(Event::StatsResult(Err(err)), &mut model);
         let vm = Anjuman.view(&model);
         assert!(vm.stats_error.is_some());
+    }
+
+    fn stats_period_summary(
+        period: anjuman_contracts::analytics::StatsPeriod,
+        reviews: i64,
+    ) -> StatsPeriodSummary {
+        StatsPeriodSummary {
+            period,
+            reviews,
+            time_spent_seconds: reviews * 10,
+            average_rating: 3.0,
+            answer_buttons: AnswerButtonCounts {
+                again: 0,
+                hard: 0,
+                good: reviews,
+                easy: 0,
+            },
+            state_reviews: StateReviewCounts {
+                new_count: 0,
+                learning: 0,
+                review: reviews,
+                relearning: 0,
+            },
+        }
+    }
+
+    fn stats_bundle() -> StatsBundle {
+        StatsBundle {
+            card_counts: CardStateCounts {
+                new_count: 4,
+                learning: 4,
+                review: 12,
+                relearning: 0,
+                young: 8,
+                mature: 4,
+                suspended: 1,
+                buried: 0,
+                total: 20,
+            },
+            today: stats_period_summary(anjuman_contracts::analytics::StatsPeriod::Today, 2),
+            month: stats_period_summary(anjuman_contracts::analytics::StatsPeriod::Month, 20),
+            all: stats_period_summary(anjuman_contracts::analytics::StatsPeriod::All, 200),
+        }
+    }
+
+    /// `StatsBundleRequested` emits `GET /stats/bundle` with the folded filter.
+    #[test]
+    fn stats_bundle_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::StatsBundleRequested {
+                filter: StatsFilter {
+                    deck_id: Some(3),
+                    note_type_id: None,
+                    tag: Some("bio".to_string()),
+                },
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                let url = req.operation.url.as_str();
+                assert!(url.starts_with("http://127.0.0.1:3000/stats/bundle"), "{url}");
+                assert!(url.contains("deck_id=3"), "{url}");
+                assert!(url.contains("tag=bio"), "{url}");
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `StatsBundleResult(Ok)` populates `view.stats_bundle` (all three periods +
+    /// shared card counts).
+    #[test]
+    fn stats_bundle_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(stats_bundle()).build();
+        let _ = update(Event::StatsBundleResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let b = vm.stats_bundle.expect("stats_bundle");
+        assert_eq!(b.today.reviews, 2);
+        assert_eq!(b.month.reviews, 20);
+        assert_eq!(b.all.reviews, 200);
+        assert_eq!(b.card_counts.total, 20);
+        assert_eq!(b.all.period, "all");
     }
 
     fn interval_stats() -> IntervalStats {

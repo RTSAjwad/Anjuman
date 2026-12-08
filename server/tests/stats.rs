@@ -89,6 +89,59 @@ async fn stats_period_filters_reviews() {
     assert_eq!(defaulted["reviews"].as_i64(), Some(2));
 }
 
+/// The bundle returns today/month/all for one filter in a single response, with
+/// `card_counts` provided once.
+#[tokio::test]
+async fn stats_bundle_returns_today_month_all() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+
+    insert_review(&app, uid, card, 3, "review", 0, 1000).await; // today
+    insert_review(&app, uid, card, 1, "review", 40, 1000).await; // last month+
+
+    let (status, body) = get(&app, "/stats/bundle", &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["today"]["period"], "today");
+    assert_eq!(body["today"]["reviews"].as_i64(), Some(1));
+    assert_eq!(body["month"]["period"], "month");
+    assert_eq!(body["month"]["reviews"].as_i64(), Some(1));
+    assert_eq!(body["all"]["period"], "all");
+    assert_eq!(body["all"]["reviews"].as_i64(), Some(2));
+    // card_counts is period-independent, provided once.
+    assert_eq!(body["card_counts"]["total"].as_i64(), Some(1));
+}
+
+/// A deck filter applies to every period in the bundle.
+#[tokio::test]
+async fn stats_bundle_filters_apply_to_all_periods() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (uid, token) = create_user(&app, UserRole::Student).await;
+    let card = seed_studiable_card(&app, uid, "review", 0, 1, 0).await;
+    let deck_id: i64 = sqlx::query_scalar("SELECT deck_id FROM cards WHERE id = $1")
+        .bind(card)
+        .fetch_one(&app.db)
+        .await
+        .expect("deck id");
+    insert_review(&app, uid, card, 3, "review", 0, 1000).await;
+    insert_review(&app, uid, card, 3, "review", 40, 1000).await;
+
+    // Matching deck → counts present in every period.
+    let (status, ok) = get(&app, &format!("/stats/bundle?deck_id={deck_id}"), &token).await;
+    assert_eq!(status, StatusCode::OK, "{ok}");
+    assert_eq!(ok["all"]["reviews"].as_i64(), Some(2), "{ok}");
+    assert_eq!(ok["card_counts"]["total"].as_i64(), Some(1), "{ok}");
+
+    // Non-matching deck → every period empty.
+    let (_, none) = get(&app, "/stats/bundle?deck_id=999999", &token).await;
+    assert_eq!(none["today"]["reviews"].as_i64(), Some(0));
+    assert_eq!(none["month"]["reviews"].as_i64(), Some(0));
+    assert_eq!(none["all"]["reviews"].as_i64(), Some(0));
+    assert_eq!(none["card_counts"]["total"].as_i64(), Some(0));
+}
+
 /// Answer-button histogram buckets ratings 1..=4 into Again/Hard/Good/Easy, and
 /// the prior-state histogram buckets by `state_before`.
 #[tokio::test]

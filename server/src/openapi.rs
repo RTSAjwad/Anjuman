@@ -20,8 +20,8 @@ use anjuman_contracts::analytics::{
     ActivityStats, AnswerButtonCounts, AttentionStudent, Breakdown, CardDifficultyReport,
     CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard, DailyPoint, DashboardResponse,
     DayCount, DeckCoverage, DifficultCard, ExportResponse, HourCount, IntervalStats, RetentionPoint,
-    RetentionStats, StatBucket, StateReviewCounts, StatsPeriod, StatsSummary, StudentDetail,
-    StudentStats, StudentStatsWithEmail, TrendPoint,
+    RetentionStats, StatBucket, StateReviewCounts, StatsBundle, StatsPeriod, StatsPeriodSummary,
+    StatsSummary, StudentDetail, StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, UserResponse};
 use anjuman_contracts::cards::{
@@ -149,6 +149,7 @@ impl Modify for SecurityAddon {
         delete_deck_options,
         my_stats,
         stats,
+        stats_bundle,
         stats_intervals,
         stats_retention,
         stats_activity,
@@ -185,6 +186,8 @@ impl Modify for SecurityAddon {
             StudentStatsWithEmail,
             StatsSummary,
             StatsPeriod,
+            StatsPeriodSummary,
+            StatsBundle,
             AnswerButtonCounts,
             StateReviewCounts,
             CardStateCounts,
@@ -1236,6 +1239,23 @@ fn my_stats() {}
     )
 )]
 fn stats() {}
+
+#[utoipa::path(
+    get,
+    path = "/stats/bundle",
+    tag = "analytics",
+    operation_id = "statsBundle",
+    security(("bearerAuth" = [])),
+    params(
+        ("deck_id" = Option<i64>, Query, description = "Restrict to one deck"),
+        ("note_type_id" = Option<i64>, Query, description = "Restrict to one note type"),
+        ("tag" = Option<String>, Query, description = "Restrict to notes with this tag")
+    ),
+    responses(
+        (status = 200, description = "Today/month/all summaries for one filter + card counts", body = StatsBundle)
+    )
+)]
+fn stats_bundle() {}
 
 #[utoipa::path(
     get,
