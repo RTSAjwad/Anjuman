@@ -278,67 +278,69 @@ export function StatsScreen() {
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       {extraError ? <p className="text-sm text-destructive">{extraError}</p> : null}
 
-      <TodayCard stats={todayStats} />
+      <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <TodayCard stats={todayStats} />
 
-      <FutureDueCard
-        stats={futureDue}
-        range={futureRange}
-        onRange={setFutureRange}
-        backlog={futureBacklog}
-        onBacklog={setFutureBacklog}
-      />
+        <FutureDueCard
+          stats={futureDue}
+          range={futureRange}
+          onRange={setFutureRange}
+          backlog={futureBacklog}
+          onBacklog={setFutureBacklog}
+        />
 
-      <CalendarCard stats={activity} year={calYear} onYear={setCalYear} />
+        <CalendarCard stats={activity} year={calYear} onYear={setCalYear} />
 
-      <ReviewCountsCard
-        stats={reviewCounts}
-        range={reviewRange}
-        onRange={setReviewRange}
-        mode={reviewMode}
-        onMode={setReviewMode}
-      />
+        <ReviewCountsCard
+          stats={reviewCounts}
+          range={reviewRange}
+          onRange={setReviewRange}
+          mode={reviewMode}
+          onMode={setReviewMode}
+        />
 
-      <Card size="sm">
-        <CardHeader><CardTitle className="text-sm">Card counts</CardTitle></CardHeader>
-        <CardContent>
-          {cardCounts ? <CardCountsPie counts={cardCounts} /> : <p className="text-sm text-muted-foreground">Loading…</p>}
-        </CardContent>
-      </Card>
+        <Card size="sm">
+          <CardHeader><CardTitle className="text-sm">Card counts</CardTitle></CardHeader>
+          <CardContent>
+            {cardCounts ? <CardCountsPie counts={cardCounts} /> : <p className="text-sm text-muted-foreground">Loading…</p>}
+          </CardContent>
+        </Card>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <DistributionCard
           title="Intervals"
           description="Current card interval distribution."
           rows={intervalStats ? intervalStats.interval_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
           trend={intervalStats ? intervalStats.interval_trend.map((p) => p.average) : null}
         />
+
         <DistributionCard
           title="Stability"
           description="Current FSRS stability distribution."
           rows={intervalStats ? intervalStats.stability_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
           trend={intervalStats ? intervalStats.stability_trend.map((p) => p.average) : null}
         />
+
         <DistributionCard
           title="Difficulty"
           description="Current FSRS difficulty distribution."
           rows={intervalStats ? intervalStats.difficulty_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
         />
+
+        <RetrievabilityCard stats={retrievability} />
+
+        <RetentionTableCard table={retentionTable} />
+
+        <HourlyCard stats={hoursStats} period={hourPeriod} onPeriod={setHourPeriod} />
+
+        <AnswerButtonsCard
+          stats={answerButtons}
+          period={answerPeriod}
+          onPeriod={setAnswerPeriod}
+          loading={!answerButtons}
+        />
+
+        <AddedCard stats={addedStats} range={addedRange} onRange={setAddedRange} />
       </div>
-
-      <RetrievabilityCard stats={retrievability} />
-
-      <RetentionTableCard table={retentionTable} />
-
-      <HourlyCard stats={hoursStats} period={hourPeriod} onPeriod={setHourPeriod} />
-
-      <AnswerButtonsCard
-        stats={answerButtons}
-        period={answerPeriod}
-        onPeriod={setAnswerPeriod}
-        loading={!answerButtons}
-      />
-
-      <AddedCard stats={addedStats} range={addedRange} onRange={setAddedRange} />
     </div>
   )
 }
