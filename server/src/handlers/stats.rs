@@ -22,11 +22,11 @@ use sqlx::FromRow;
 use std::str::FromStr;
 
 use anjuman_contracts::analytics::{
-    ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, CardStateCounts,
-    DayCount, ExportResponse, FutureDueDay, FutureDueStats, HourBucket, HourCount, HourlyStats,
-    IntervalStats, RetentionPoint, RetentionRow, RetentionStats, RetentionTable, ReviewCountDay,
-    ReviewCounts, StatBucket, StatsBundle, StatsPeriod, StatsPeriodSummary, StatsSummary,
-    StateReviewCounts, TrendPoint,
+    ActivityStats, AddedDay, AddedStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats,
+    CardStateCounts, DayCount, ExportResponse, FutureDueDay, FutureDueStats, HourBucket, HourCount,
+    HourlyStats, IntervalStats, RetentionPoint, RetentionRow, RetentionStats, RetentionTable,
+    ReviewCountDay, ReviewCounts, StatBucket, StatsBundle, StatsPeriod, StatsPeriodSummary,
+    StatsSummary, StateReviewCounts, TrendPoint,
 };
 
 use crate::{auth::AuthUser, state::AppState};
@@ -771,6 +771,69 @@ pub async fn future_due(
         have_backlog,
         daily_load,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Added (US-10.16)
+// ---------------------------------------------------------------------------
+
+/// One day bucket of the "Added" graph.
+#[derive(FromRow)]
+struct AddedDayRow {
+    day_offset: i32,
+    count: i64,
+}
+
+/// `GET /stats/added` — Anki's "Added" graph: a sparse per-day count of cards
+/// created (`cards.created_at`), by relative local study day (`0` = today,
+/// negative = days ago), ascending. Scoped to cards in decks the caller can
+/// study (owner / collaborator / member of a linked class) — there is no card
+/// author column. Full history returned; the shell bins client-side.
+pub async fn added(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<AddedStats>, (StatusCode, &'static str)> {
+    let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
+
+    let rows: Vec<AddedDayRow> = sqlx::query_as(
+        "WITH accessible_decks AS ( \
+            SELECT d.id FROM decks d \
+            WHERE d.school_id = $2 \
+              AND ( \
+                d.created_by = $1 \
+                OR EXISTS (SELECT 1 FROM deck_collaborators dc \
+                           WHERE dc.deck_id = d.id AND dc.user_id = $1) \
+                OR EXISTS (SELECT 1 FROM deck_classes dcl \
+                           JOIN class_members cm ON cm.class_id = dcl.class_id \
+                           WHERE dcl.deck_id = d.id AND cm.user_id = $1) \
+              ) \
+         ) \
+         SELECT \
+            (DATE_TRUNC('day', (c.created_at AT TIME ZONE $3) - make_interval(hours => $4))::date \
+             - DATE_TRUNC('day', (NOW() AT TIME ZONE $3) - make_interval(hours => $4))::date) AS day_offset, \
+            COUNT(*) AS count \
+         FROM cards c \
+         JOIN accessible_decks a ON a.id = c.deck_id \
+         GROUP BY day_offset \
+         ORDER BY day_offset",
+    )
+    .bind(claims.sub)
+    .bind(claims.school_id)
+    .bind(&tz_str)
+    .bind(hour as i32)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    let days = rows
+        .into_iter()
+        .map(|r| AddedDay {
+            day_offset: r.day_offset as i64,
+            count: r.count,
+        })
+        .collect();
+
+    Ok(Json(AddedStats { days }))
 }
 
 // ---------------------------------------------------------------------------

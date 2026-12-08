@@ -89,6 +89,7 @@ v1 endpoints are either extended or superseded (see §6 decisions).
 | US-10.13 | `GET /stats/hours?period=` (hourly totals + % correct) | ✅ core+server |
 | US-10.14 | `GET /stats/retention-table` (Anki true-retention table, Young/Mature/All) | ✅ core+server |
 | US-10.15 | `GET /stats/future-due` (per-day due map + backlog + daily load) | ✅ core+server |
+| US-10.16 | `GET /stats/added` (per-day card-additions map) | ✅ core+server |
 
 Shell rendering for all of the above is consolidated in
 [`docs/client/CARVEOUT_STATS.md`](../client/CARVEOUT_STATS.md) and
@@ -212,6 +213,13 @@ Time) and, for some boxes, **chart mode**. Both are reproduced.
 | Backlog (overdue) flag | ✅ | `have_backlog` |
 | Expected daily load | ✅ | `daily_load = Σ 1 / max(interval, 1)` |
 | Simulated future new-card introduction | ⚪ | not in Anki either (only existing cards counted) |
+
+### 4.8 Added
+
+| Metric | Status | Notes |
+|---|---|---|
+| Cards added per day (sparse day→count map) | ✅ | `GET /stats/added` — `cards.created_at` by relative local study day, scoped to accessible decks (owner/collaborator/class-member); `day_start_hour` + tz (US-10.16). Shell bins client-side. |
+| Cards added by author | ⚪ | no card/note author column — scope is accessible decks |
 
 ### 4.7 Forecast / future due
 

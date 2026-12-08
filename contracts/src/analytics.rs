@@ -487,6 +487,29 @@ pub struct FutureDueStats {
 }
 
 // ---------------------------------------------------------------------------
+// Added (US-10.16)
+// ---------------------------------------------------------------------------
+
+/// One day bucket of Anki's "Added" graph: a relative day and how many cards
+/// were created. `day_offset` is `0` for today, negative for days ago.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AddedDay {
+    pub day_offset: i64,
+    pub count: i64,
+}
+
+/// Anki's "Added" graph data: a **sparse** per-day count of cards created,
+/// ascending by `day_offset` (oldest/most-negative first → `0`/today last).
+/// Scoped to cards in decks the caller can study (owner / collaborator /
+/// class-member). The shell bins the full history client-side.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AddedStats {
+    pub days: Vec<AddedDay>,
+}
+
+// ---------------------------------------------------------------------------
 // Activity (US-10.5)
 // ---------------------------------------------------------------------------
 

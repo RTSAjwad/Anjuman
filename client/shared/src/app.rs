@@ -17,13 +17,13 @@ use serde::{Deserialize, Serialize};
 
 use anjuman_contracts::auth::{LoginRequest, LoginResponse, Permissions, UserResponse};
 use anjuman_contracts::analytics::{
-    ActivityStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats, AttentionStudent,
-    Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts, ClassAnalytics, ClassCard,
-    DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard, ExportResponse,
-    FutureDueDay, FutureDueStats, HourBucket, HourCount, HourlyStats, IntervalStats, RetentionPoint,
-    RetentionRow, RetentionStats, RetentionTable, ReviewCountDay, ReviewCounts, StatBucket,
-    StateReviewCounts, StatsBundle, StatsPeriodSummary, StatsSummary, StudentDetail, StudentStats,
-    StudentStatsWithEmail, TrendPoint,
+    ActivityStats, AddedDay, AddedStats, AnswerButtonBucket, AnswerButtonCounts, AnswerButtonsStats,
+    AttentionStudent, Breakdown, CardDifficultyReport, CardDifficultyRow, CardStateCounts,
+    ClassAnalytics, ClassCard, DailyPoint, DashboardResponse, DayCount, DeckCoverage, DifficultCard,
+    ExportResponse, FutureDueDay, FutureDueStats, HourBucket, HourCount, HourlyStats, IntervalStats,
+    RetentionPoint, RetentionRow, RetentionStats, RetentionTable, ReviewCountDay, ReviewCounts,
+    StatBucket, StateReviewCounts, StatsBundle, StatsPeriodSummary, StatsSummary, StudentDetail,
+    StudentStats, StudentStatsWithEmail, TrendPoint,
 };
 use anjuman_contracts::classes::{
     AddMember, ClassResponse, CreateClass, MemberResponse, RenameClass, RosterResponse,
@@ -277,6 +277,8 @@ pub struct Model {
     pub retention_table: Option<RetentionTable>,
     /// Anki's "Future due" graph data (from `GET /stats/future-due`).
     pub future_due_stats: Option<FutureDueStats>,
+    /// Anki's "Added" graph data (from `GET /stats/added`).
+    pub added_stats: Option<AddedStats>,
     /// The caller's activity stats (from `GET /stats/activity`).
     pub activity: Option<ActivityStats>,
     /// The last CSV export payload (from `GET /stats/export`).
@@ -736,6 +738,8 @@ pub enum Event {
     RetentionTableRequested,
     /// Fetch Anki's "Future due" graph (`GET /stats/future-due`).
     FutureDueRequested,
+    /// Fetch Anki's "Added" graph (`GET /stats/added`).
+    AddedRequested,
     /// Fetch the caller's activity stats (`GET /stats/activity`).
     ActivityRequested,
     /// Fetch a CSV export of the caller's daily review series (`GET /stats/export`).
@@ -1018,6 +1022,10 @@ pub enum Event {
 
     #[serde(skip)]
     #[facet(skip)]
+    AddedResult(#[facet(opaque)] crux_http::Result<crux_http::Response<AddedStats>>),
+
+    #[serde(skip)]
+    #[facet(skip)]
     ActivityResult(#[facet(opaque)] crux_http::Result<crux_http::Response<ActivityStats>>),
 
     #[serde(skip)]
@@ -1266,6 +1274,8 @@ pub struct ViewModel {
     pub retention_table: Option<RetentionTableView>,
     /// Anki's "Future due" graph data, if loaded.
     pub future_due_stats: Option<FutureDueStatsView>,
+    /// Anki's "Added" graph data, if loaded.
+    pub added_stats: Option<AddedStatsView>,
     /// The caller's activity stats, if loaded.
     pub activity: Option<ActivityStatsView>,
     /// The last CSV export payload, if loaded.
@@ -2637,6 +2647,36 @@ impl From<&FutureDueStats> for FutureDueStatsView {
     }
 }
 
+/// One day bucket of Anki's "Added" graph (Facet mirror of `AddedDay`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct AddedDayView {
+    pub day_offset: i64,
+    pub count: i64,
+}
+
+impl From<&AddedDay> for AddedDayView {
+    fn from(d: &AddedDay) -> Self {
+        AddedDayView {
+            day_offset: d.day_offset,
+            count: d.count,
+        }
+    }
+}
+
+/// Anki's "Added" graph data (Facet mirror of `AddedStats`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct AddedStatsView {
+    pub days: Vec<AddedDayView>,
+}
+
+impl From<&AddedStats> for AddedStatsView {
+    fn from(s: &AddedStats) -> Self {
+        AddedStatsView {
+            days: s.days.iter().map(AddedDayView::from).collect(),
+        }
+    }
+}
+
 /// Reviews in a local hour (Facet mirror of `HourCount`, US-10.5).
 #[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
 pub struct HourCountView {
@@ -3377,6 +3417,7 @@ impl crux_core::App for Anjuman {
                 model.retention_stats = None;
                 model.retention_table = None;
                 model.future_due_stats = None;
+                model.added_stats = None;
                 model.activity = None;
                 model.export_data = None;
                 model.card_difficulty = None;
@@ -4599,6 +4640,30 @@ impl crux_core::App for Anjuman {
             }
 
             Event::FutureDueResult(Err(e)) => {
+                model.stats_extra_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::AddedRequested => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.stats_extra_error = None;
+                Http::get(format!("{API_URL}/stats/added"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .expect_json()
+                    .build()
+                    .then_send(Event::AddedResult)
+            }
+
+            Event::AddedResult(Ok(mut response)) => {
+                model.added_stats = Some(response.take_body().expect("added has a body"));
+                model.stats_extra_error = None;
+                render::render()
+            }
+
+            Event::AddedResult(Err(e)) => {
                 model.stats_extra_error = Some(e.to_string());
                 render::render()
             }
@@ -6095,6 +6160,7 @@ impl crux_core::App for Anjuman {
                 retention_stats: model.retention_stats.as_ref().map(RetentionStatsView::from),
                 retention_table: model.retention_table.as_ref().map(RetentionTableView::from),
                 future_due_stats: model.future_due_stats.as_ref().map(FutureDueStatsView::from),
+                added_stats: model.added_stats.as_ref().map(AddedStatsView::from),
                 activity: model.activity.as_ref().map(ActivityStatsView::from),
                 export_data: model.export_data.as_ref().map(ExportView::from),
                 card_difficulty: model.card_difficulty.as_ref().map(CardDifficultyReportView::from),
@@ -6167,6 +6233,7 @@ impl crux_core::App for Anjuman {
                 retention_stats: None,
                 retention_table: None,
                 future_due_stats: None,
+                added_stats: None,
                 activity: None,
                 export_data: None,
                 card_difficulty: None,
@@ -10989,6 +11056,53 @@ mod tests {
         assert_eq!(f.due[0].day, -2);
         assert_eq!(f.due[1].day, 0);
         assert_eq!(f.due[1].count, 3);
+    }
+
+    fn added_stats() -> AddedStats {
+        AddedStats {
+            days: vec![
+                AddedDay {
+                    day_offset: -10,
+                    count: 2,
+                },
+                AddedDay {
+                    day_offset: -1,
+                    count: 5,
+                },
+                AddedDay {
+                    day_offset: 0,
+                    count: 3,
+                },
+            ],
+        }
+    }
+
+    /// `AddedRequested` emits `GET /stats/added`.
+    #[test]
+    fn added_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(Event::AddedRequested, &mut model);
+        match effects.as_slice() {
+            [Effect::Http(req)] => assert_eq!(
+                req.operation.url.as_str(),
+                "http://127.0.0.1:3000/stats/added"
+            ),
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `AddedResult(Ok)` populates `view.added_stats`.
+    #[test]
+    fn added_result_populates_view() {
+        let mut model = authenticated_model();
+        let response = ResponseBuilder::ok().body(added_stats()).build();
+        let _ = update(Event::AddedResult(Ok(response)), &mut model);
+        let vm = Anjuman.view(&model);
+        let a = vm.added_stats.expect("added_stats");
+        assert_eq!(a.days.len(), 3);
+        assert_eq!(a.days[0].day_offset, -10);
+        assert_eq!(a.days[1].count, 5);
+        assert_eq!(a.days[2].day_offset, 0);
     }
 
     // --------------------------------------------------------------------

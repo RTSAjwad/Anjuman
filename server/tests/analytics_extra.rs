@@ -922,3 +922,105 @@ async fn future_due_maps_days_excludes_and_daily_load() {
         .collect();
     assert_eq!(days, vec![-2, 0, 1, 2, 5], "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// Anki "Added" graph (US-10.16)
+// ---------------------------------------------------------------------------
+
+async fn set_card_created_at(
+    app: &common::TestApp,
+    card_id: i64,
+    created_at: chrono::DateTime<Utc>,
+) {
+    sqlx::query("UPDATE cards SET created_at = $2 WHERE id = $1")
+        .bind(card_id)
+        .bind(created_at)
+        .execute(&app.db)
+        .await
+        .expect("set card created_at");
+}
+
+fn added_count(body: &Value, day_offset: i64) -> i64 {
+    body["days"]
+        .as_array()
+        .expect("days")
+        .iter()
+        .find(|d| d["day_offset"].as_i64() == Some(day_offset))
+        .and_then(|d| d["count"].as_i64())
+        .unwrap_or(0)
+}
+
+/// `created_at` grouped into local day offsets (0 today, negative past), scoped
+/// to decks the caller can study (owner / collaborator / class-member), sparse +
+/// ascending; inaccessible decks excluded.
+#[tokio::test]
+async fn added_groups_days_and_scopes_to_accessible_decks() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (a_id, a_token) = create_user(&app, UserRole::Student).await;
+    let (b_id, _b_token) = create_user(&app, UserRole::Student).await;
+    let now = Utc::now();
+
+    // A owns this deck → accessible.
+    let c_own = seed_studiable_card(&app, a_id, "review", 0, 1, 0).await;
+
+    // B owns this deck, shared to A as a collaborator → accessible.
+    let c_collab = seed_studiable_card(&app, b_id, "review", 0, 1, 0).await;
+    let (collab_deck, _, _) = card_context(&app, c_collab).await;
+    sqlx::query(
+        "INSERT INTO deck_collaborators (deck_id, user_id, shared_at) VALUES ($1, $2, NOW())",
+    )
+    .bind(collab_deck)
+    .bind(a_id)
+    .execute(&app.db)
+    .await
+    .expect("collaborator");
+
+    // B owns this deck, linked to a class A is a member of → accessible.
+    let c_class = seed_studiable_card(&app, b_id, "review", 0, 1, 0).await;
+    let (class_deck, _, _) = card_context(&app, c_class).await;
+    let class_id: i64 = sqlx::query_scalar(
+        "INSERT INTO classes (school_id, name, created_by, created_at) VALUES (1, 'Bio', $1, NOW()) RETURNING id",
+    )
+    .bind(b_id)
+    .fetch_one(&app.db)
+    .await
+    .expect("class");
+    sqlx::query(
+        "INSERT INTO class_members (class_id, user_id, role, joined_at) VALUES ($1, $2, 'student'::membership_role, NOW())",
+    )
+    .bind(class_id)
+    .bind(a_id)
+    .execute(&app.db)
+    .await
+    .expect("class member");
+    sqlx::query("INSERT INTO deck_classes (deck_id, class_id, added_at) VALUES ($1, $2, NOW())")
+        .bind(class_deck)
+        .bind(class_id)
+        .execute(&app.db)
+        .await
+        .expect("deck class");
+
+    // B owns this deck; NOT shared and no class → excluded for A.
+    let c_stranger = seed_studiable_card(&app, b_id, "review", 0, 1, 0).await;
+
+    set_card_created_at(&app, c_own, now).await; // day 0
+    set_card_created_at(&app, c_collab, now - chrono::Duration::days(1)).await; // day -1
+    set_card_created_at(&app, c_class, now - chrono::Duration::days(3)).await; // day -3
+    set_card_created_at(&app, c_stranger, now).await; // excluded (would be day 0)
+
+    let (status, body) = get(&app, "/stats/added", &a_token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(added_count(&body, 0), 1, "{body}");
+    assert_eq!(added_count(&body, -1), 1, "{body}");
+    assert_eq!(added_count(&body, -3), 1, "{body}");
+
+    let offsets: Vec<i64> = body["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["day_offset"].as_i64().unwrap())
+        .collect();
+    assert_eq!(offsets, vec![-3, -1, 0], "{body}");
+}

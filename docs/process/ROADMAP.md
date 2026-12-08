@@ -3171,6 +3171,31 @@ Fills the empty **Future due** placeholder card.
 > **Deferred.** Deck/note-type/tag filtering on this card; future-new-card
 > simulation (matches Anki — only existing cards are counted).
 
+#### US-10.16 — *Added* graph: cards added per day + cumulative area
+
+**As** a signed-in user,
+**I want** Anki's **Added** graph — how many cards were added per time bucket,
+with a running total — **so that** I can see my collection's growth over time.
+
+Carve-out: [`docs/client/CARVEOUT_ADDED.md`](../client/CARVEOUT_ADDED.md).
+Fills the empty **Added** placeholder card.
+
+**Acceptance criteria**
+
+- [x] `GET /stats/added` returns `AddedStats { days }` — a sparse ascending
+      `Vec<{ day_offset, count }>` (`0` = today, negative = days ago) from
+      `cards.created_at`, bucketed by local study day (`day_start_hour` + tz),
+      scoped to decks the caller can study (owner / collaborator / class-member).
+      No query params. *(core `AddedRequested` → `view.added_stats`.)*
+- [ ] Shell renders the bar + running-total area chart, 1M/3M/1Y/All ranges,
+      tooltip, and the Total/Average footer (client-side over the full history —
+      no refetch), reusing the Future due binning helper.
+- [x] Each criterion has a `server/tests/` (or `shared` `CruxCore`) test named
+      after it.
+
+> **Deferred.** Deck/note-type/tag filtering on this card; "cards I created"
+> (requires a card/note author column — scope is accessible decks for now).
+
 ### Definition of done (stage 10)
 
 - Every story: `cargo build` + `cargo test` green in the affected workspace; a
