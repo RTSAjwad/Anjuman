@@ -4,15 +4,12 @@ import { useEffect, useRef, useState } from "react"
 import type {
   ActivityStatsView,
   AnswerButtonsStatsView,
-  CardDifficultyReportView,
   CardStateCountsView,
   DeckSummary,
   HourlyStatsView,
-  IntervalStatsView,
   RetentionTableView,
   ReviewCountsView,
   StatsPeriod,
-  StatsPeriodSummaryView,
 } from "shared_types/app"
 import {
   StatsFilter as StatsFilterCtor,
@@ -24,7 +21,6 @@ import {
   eventRetentionTableRequested,
   eventActivityRequested,
   eventExportRequested,
-  eventCardDifficultyRequested,
   eventNoteTypesRequested,
   eventTagsRequested,
   statsPeriodToday,
@@ -50,7 +46,6 @@ import {
   TableHeader,
   TableRow,
 } from "~/components/ui/table"
-import { Badge } from "~/components/ui/badge"
 import { Label } from "~/components/ui/label"
 import {
   Select,
@@ -72,17 +67,6 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip"
 
 const NONE = "__none__"
-
-function pct(value: number): string {
-  return `${Math.round(value * 100)}%`
-}
-
-function fmtTime(totalSeconds: bigint): string {
-  const s = Number(totalSeconds)
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  return h > 0 ? `${h}h ${m}m` : `${m}m`
-}
 
 function flattenDecks(decks: DeckSummary[], depth = 0): { id: bigint; title: string; depth: number }[] {
   const out: { id: bigint; title: string; depth: number }[] = []
@@ -106,7 +90,6 @@ export function StatsScreen() {
   const [noteTypeId, setNoteTypeId] = useState(NONE)
   const [tag, setTag] = useState(NONE)
 
-  const [diffDeckId, setDiffDeckId] = useState(NONE)
   // Tracks a pending CSV export so we only download once the data arrives.
   const [pendingExport, setPendingExport] = useState(false)
   const lastExportedAt = useRef(0)
@@ -116,7 +99,6 @@ export function StatsScreen() {
   const hoursStats = view?.hours_stats ?? null
   const activity = view?.activity ?? null
   const exportData = view?.export_data ?? null
-  const cardDifficulty = view?.card_difficulty ?? null
 
   // One fetch returns all three periods; each card then picks its own range
   // client-side. Re-fetch when the shared filters change.
@@ -198,12 +180,8 @@ export function StatsScreen() {
   const decks = flattenDecks(view.decks)
   const error = view.stats_error
   const extraError = view.stats_extra_error
-  const canAnalytics = view.permissions.can_view_analytics
 
-  const periodKey = (p: StatsPeriod): "today" | "month" | "all" =>
-    p.kind.toLowerCase() as "today" | "month" | "all"
   const bundle = view.stats_bundle ?? null
-  const summaryStats = bundle ? bundle[periodKey(summaryPeriod)] : null
   const cardCounts = bundle?.card_counts ?? null
   const answerButtons = view.answer_buttons_stats ?? null
   const reviewCounts = view.review_counts ?? null
@@ -268,6 +246,10 @@ export function StatsScreen() {
             </SelectContent>
           </Select>
         </div>
+        <div className="flex flex-col gap-1">
+          <Label className="text-xs text-muted-foreground">Export range</Label>
+          <PeriodToggle value={summaryPeriod} onChange={setSummaryPeriod} />
+        </div>
         <Button
           variant="outline"
           onClick={() => { setPendingExport(true); update(eventExportRequested(summaryPeriod)) }}
@@ -278,13 +260,6 @@ export function StatsScreen() {
 
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       {extraError ? <p className="text-sm text-destructive">{extraError}</p> : null}
-
-      <SummaryBoxes
-        stats={summaryStats}
-        total={cardCounts ? Number(cardCounts.total) : null}
-        period={summaryPeriod}
-        onPeriod={setSummaryPeriod}
-      />
 
       <AnswerButtonsCard
         stats={answerButtons}
@@ -308,48 +283,37 @@ export function StatsScreen() {
         </CardContent>
       </Card>
 
+      {/* New cards — empty placeholders until implemented one by one. */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {intervalStats ? <IntervalSection stats={intervalStats} /> : null}
+        <PlaceholderCard title="Today" />
+        <PlaceholderCard title="Added" />
+        <PlaceholderCard title="Future due" />
+        <PlaceholderCard title="Card retrievability" />
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <DistributionCard
+          title="Intervals"
+          description="Current card interval distribution."
+          rows={intervalStats ? intervalStats.interval_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
+          trend={intervalStats ? intervalStats.interval_trend.map((p) => p.average) : null}
+        />
+        <DistributionCard
+          title="Stability"
+          description="Current FSRS stability distribution."
+          rows={intervalStats ? intervalStats.stability_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
+          trend={intervalStats ? intervalStats.stability_trend.map((p) => p.average) : null}
+        />
+        <DistributionCard
+          title="Difficulty"
+          description="Current FSRS difficulty distribution."
+          rows={intervalStats ? intervalStats.difficulty_distribution.map((b) => ({ label: b.value.toString(), count: Number(b.count) })) : null}
+        />
         <RetentionTableCard table={retentionTable} />
       </div>
 
       <HourlyCard stats={hoursStats} period={hourPeriod} onPeriod={setHourPeriod} />
       <CalendarCard stats={activity} year={calYear} onYear={setCalYear} />
-
-      {canAnalytics ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>Per-card difficulty</CardTitle>
-            <CardDescription>Teacher report — decks you own. Stuck cards are highlighted.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            <div className="flex flex-col gap-1">
-              <Label className="text-xs text-muted-foreground">Deck</Label>
-              <Select
-                items={[{ value: NONE, label: "Select a deck…" }, ...decks.map((d) => ({ value: String(d.id), label: `${"— ".repeat(d.depth)}${d.title}` }))]}
-                value={diffDeckId}
-                onValueChange={(v) => {
-                  if (v === null) return
-                  setDiffDeckId(v)
-                  if (v !== NONE) update(eventCardDifficultyRequested(BigInt(v)))
-                }}
-              >
-                <SelectTrigger className="w-56"><SelectValue placeholder="Select a deck…" /></SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {decks.map((d) => (
-                      <SelectItem key={String(d.id)} value={String(d.id)}>
-                        {"— ".repeat(d.depth)}{d.title}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-            {cardDifficulty ? <DifficultyTable report={cardDifficulty} /> : null}
-          </CardContent>
-        </Card>
-      ) : null}
     </div>
   )
 }
@@ -371,17 +335,6 @@ function PeriodButton({
     >
       {label}
     </Button>
-  )
-}
-
-function StatBox({ label, value }: { label: string; value: string }) {
-  return (
-    <Card size="sm">
-      <CardContent className="flex flex-col gap-0.5">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        <span className="text-lg font-semibold">{value}</span>
-      </CardContent>
-    </Card>
   )
 }
 
@@ -468,28 +421,6 @@ function PeriodToggle({ value, onChange }: { value: StatsPeriod; onChange: (p: S
       <PeriodButton current={value} value="today" make={statsPeriodToday} onSelect={onChange} label="Today" />
       <PeriodButton current={value} value="month" make={statsPeriodMonth} onSelect={onChange} label="Month" />
       <PeriodButton current={value} value="all" make={statsPeriodAll} onSelect={onChange} label="All" />
-    </div>
-  )
-}
-
-function SummaryBoxes({ stats, total, period, onPeriod }: {
-  stats: StatsPeriodSummaryView | null
-  total: number | null
-  period: StatsPeriod
-  onPeriod: (p: StatsPeriod) => void
-}) {
-  return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-muted-foreground">Summary</span>
-        <PeriodToggle value={period} onChange={onPeriod} />
-      </div>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatBox label="Reviews" value={stats ? stats.reviews.toString() : "—"} />
-        <StatBox label="Time spent" value={stats ? fmtTime(stats.time_spent_seconds) : "—"} />
-        <StatBox label="Avg rating" value={stats && stats.average_rating > 0 ? stats.average_rating.toFixed(2) : "—"} />
-        <StatBox label="Cards" value={total !== null ? String(total) : "—"} />
-      </div>
     </div>
   )
 }
@@ -847,35 +778,49 @@ function ReviewCountsCard({ stats, range, onRange, mode, onMode }: {
   )
 }
 
-function IntervalSection({ stats }: { stats: IntervalStatsView }) {
-  const dists = [
-    { title: "Interval (days)", buckets: stats.interval_distribution },
-    { title: "Stability (days)", buckets: stats.stability_distribution },
-    { title: "Difficulty", buckets: stats.difficulty_distribution },
-  ]
+// A single Anki-style distribution card (Intervals / Stability / Difficulty):
+// a histogram of the current per-card values, optionally with an "average over
+// time" sparkline. `rows === null` means the stats fetch is still in flight.
+function DistributionCard({ title, description, rows, trend }: {
+  title: string
+  description?: string
+  rows: { label: string; count: number }[] | null
+  trend?: number[] | null
+}) {
   return (
-    <Card>
+    <Card size="sm">
       <CardHeader>
-        <CardTitle>Interval / stability / difficulty</CardTitle>
-        <CardDescription>Current card distributions.</CardDescription>
+        <CardTitle className="text-sm">{title}</CardTitle>
+        {description ? <CardDescription>{description}</CardDescription> : null}
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {dists.map((d) => (
-          <div key={d.title}>
-            <h4 className="mb-1 text-xs font-medium text-muted-foreground">{d.title}</h4>
-            <Histogram rows={d.buckets.map((b) => ({ label: b.value.toString(), count: Number(b.count) }))} />
-          </div>
-        ))}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <h4 className="mb-1 text-xs font-medium text-muted-foreground">Interval trend (avg)</h4>
-            <Sparkline points={stats.interval_trend.map((p) => p.average)} />
-          </div>
-          <div>
-            <h4 className="mb-1 text-xs font-medium text-muted-foreground">Stability trend (avg)</h4>
-            <Sparkline points={stats.stability_trend.map((p) => p.average)} />
-          </div>
-        </div>
+      <CardContent className="flex flex-col gap-3">
+        {rows === null ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : (
+          <>
+            <Histogram rows={rows} />
+            {trend && trend.length > 0 ? (
+              <div>
+                <h4 className="mb-1 text-xs font-medium text-muted-foreground">Average over time</h4>
+                <Sparkline points={trend} />
+              </div>
+            ) : null}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+// Empty scaffold for a not-yet-implemented stats card.
+function PlaceholderCard({ title }: { title: string }) {
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <CardTitle className="text-sm">{title}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="h-24" />
       </CardContent>
     </Card>
   )
@@ -1273,39 +1218,6 @@ function CalendarCard({ stats, year, onYear }: {
         )}
       </CardContent>
     </Card>
-  )
-}
-
-function DifficultyTable({ report }: { report: CardDifficultyReportView }) {
-  if (report.cards.length === 0) {
-    return <p className="text-sm text-muted-foreground">No reviews for this deck yet.</p>
-  }
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Card</TableHead>
-          <TableHead className="text-right">Again</TableHead>
-          <TableHead className="text-right">Lapses</TableHead>
-          <TableHead className="text-right">Reviews</TableHead>
-          <TableHead className="text-right">Retention</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {report.cards.map((c) => (
-          <TableRow key={String(c.card_id)} className={cn(c.stuck && "bg-destructive/10")}>
-            <TableCell className="max-w-md truncate font-medium">{c.front}</TableCell>
-            <TableCell className="text-right">{c.again_count.toString()}</TableCell>
-            <TableCell className="text-right">{c.lapses.toString()}</TableCell>
-            <TableCell className="text-right">{c.reviews.toString()}</TableCell>
-            <TableCell className="text-right">
-              {c.retention > 0 ? pct(c.retention) : "—"}
-              {c.stuck ? <Badge variant="outline" className="ml-2">Stuck</Badge> : null}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
   )
 }
 

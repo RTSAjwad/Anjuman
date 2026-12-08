@@ -79,6 +79,13 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await expect(page.getByRole("button", { name: "Previous year" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Next year" })).toBeVisible()
 
+  // Split distribution cards + empty placeholders for the pending cards.
+  await expect(page.getByText("Intervals", { exact: true })).toBeVisible()
+  await expect(page.getByText("Stability", { exact: true })).toBeVisible()
+  await expect(page.getByText("Difficulty", { exact: true })).toBeVisible()
+  await expect(page.getByText("Future due", { exact: true })).toBeVisible()
+  await expect(page.getByText("Card retrievability", { exact: true })).toBeVisible()
+
   // Retention table: caption, rows, mode pills, and the ? help tooltip.
   const retentionCard = page
     .locator('[data-slot="card"]')
