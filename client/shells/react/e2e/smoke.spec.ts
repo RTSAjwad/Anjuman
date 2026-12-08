@@ -79,6 +79,22 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   await expect(page.getByRole("button", { name: "Previous year" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Next year" })).toBeVisible()
 
+  // Retention table: caption, rows, mode pills, and the ? help tooltip.
+  const retentionCard = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText("Retention", { exact: true }) })
+  await expect(
+    retentionCard.getByText("Pass rate of cards with an interval ≥ 1 day."),
+  ).toBeVisible()
+  await expect(retentionCard.getByText("Today", { exact: true })).toBeVisible()
+  await retentionCard.getByRole("button", { name: "Young", exact: true }).click()
+  await retentionCard.getByRole("button", { name: "Mature", exact: true }).click()
+  await retentionCard.getByRole("button", { name: "All", exact: true }).click()
+  const retentionHelp = retentionCard.getByRole("button", { name: "About retention" })
+  await retentionHelp.hover()
+  await expect(page.getByText(/If you are using FSRS/)).toBeVisible()
+  await page.mouse.move(0, 0)
+
   // Calendar hover: a day with reviews shows the date + count tooltip.
   const reviewCell = page.locator('[data-count]:not([data-count="0"])').first()
   await reviewCell.scrollIntoViewIfNeeded()

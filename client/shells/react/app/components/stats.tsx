@@ -9,7 +9,7 @@ import type {
   DeckSummary,
   HourlyStatsView,
   IntervalStatsView,
-  RetentionStatsView,
+  RetentionTableView,
   ReviewCountsView,
   StatsPeriod,
   StatsPeriodSummaryView,
@@ -21,7 +21,7 @@ import {
   eventReviewCountsRequested,
   eventHoursRequested,
   eventIntervalsRequested,
-  eventRetentionRequested,
+  eventRetentionTableRequested,
   eventActivityRequested,
   eventExportRequested,
   eventCardDifficultyRequested,
@@ -69,6 +69,7 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "~/components/ui/chart"
+import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip"
 
 const NONE = "__none__"
 
@@ -111,7 +112,7 @@ export function StatsScreen() {
   const lastExportedAt = useRef(0)
 
   const intervalStats = view?.interval_stats ?? null
-  const retention = view?.retention_stats ?? null
+  const retentionTable = view?.retention_table ?? null
   const hoursStats = view?.hours_stats ?? null
   const activity = view?.activity ?? null
   const exportData = view?.export_data ?? null
@@ -160,7 +161,7 @@ export function StatsScreen() {
   // Filter-less sections: fetch once on mount.
   useEffect(() => {
     update(eventIntervalsRequested())
-    update(eventRetentionRequested())
+    update(eventRetentionTableRequested())
     update(eventActivityRequested())
     // Populate the filter pickers (note types / tags) — otherwise empty when
     // Stats is opened from the deck list without visiting those screens.
@@ -309,7 +310,7 @@ export function StatsScreen() {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {intervalStats ? <IntervalSection stats={intervalStats} /> : null}
-        {retention ? <RetentionSection stats={retention} /> : null}
+        <RetentionTableCard table={retentionTable} />
       </div>
 
       <HourlyCard stats={hoursStats} period={hourPeriod} onPeriod={setHourPeriod} />
@@ -880,21 +881,98 @@ function IntervalSection({ stats }: { stats: IntervalStatsView }) {
   )
 }
 
-function RetentionSection({ stats }: { stats: RetentionStatsView }) {
+const RETENTION_PERIODS: { period: string; label: string }[] = [
+  { period: "today", label: "Today" },
+  { period: "yesterday", label: "Yesterday" },
+  { period: "last_week", label: "Last week" },
+  { period: "last_month", label: "Last month" },
+  { period: "last_year", label: "Last year" },
+]
+
+const RETENTION_HELP =
+  "If you are using FSRS, your retention is expected to be close to your desired retention. " +
+  "Please keep in mind that data for a single day is noisy, so it's better to look at monthly data."
+
+type RetentionMode = "young" | "mature" | "all"
+
+// Anki's True Retention table: Pass / Fail / Retention across cumulative windows
+// (today … last year), restricted server-side to cards with a previous interval
+// of at least one day. Young/Mature/All is a pure client-side switch over the
+// three row-sets already in the payload.
+function RetentionTableCard({ table }: { table: RetentionTableView | null }) {
+  const [mode, setMode] = useState<RetentionMode>("all")
+  const rows = table ? table[mode] : []
+  const byPeriod = new Map(rows.map((r) => [r.period, r] as const))
+
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Retention</CardTitle>
-        <CardDescription>
-          {stats.overall_retention > 0 ? `${pct(stats.overall_retention)} (approximate)` : "—"} ·{" "}
-          {stats.total_reviews.toString()} reviews
-        </CardDescription>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <CardTitle>Retention</CardTitle>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label="About retention"
+                    className="inline-flex size-4 items-center justify-center rounded-full border border-border text-[10px] font-semibold leading-none text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    ?
+                  </button>
+                }
+              />
+              <TooltipContent side="top" className="max-w-xs">
+                {RETENTION_HELP}
+              </TooltipContent>
+            </Tooltip>
+          </div>
+          <div className="flex gap-1">
+            {(["young", "mature", "all"] as const).map((m) => (
+              <Button
+                key={m}
+                variant={mode === m ? "default" : "outline"}
+                size="xs"
+                onClick={() => setMode(m)}
+              >
+                {m === "young" ? "Young" : m === "mature" ? "Mature" : "All"}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <CardDescription>Pass rate of cards with an interval ≥ 1 day.</CardDescription>
       </CardHeader>
       <CardContent>
-        {stats.series.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No reviews in this period.</p>
+        {!table ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
         ) : (
-          <Sparkline points={stats.series.map((p) => p.retention)} height={48} />
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead />
+                <TableHead className="text-right">Pass</TableHead>
+                <TableHead className="text-right">Fail</TableHead>
+                <TableHead className="text-right">Retention</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {RETENTION_PERIODS.map(({ period, label }) => {
+                const row = byPeriod.get(period)
+                const pass = row ? Number(row.pass) : 0
+                const fail = row ? Number(row.fail) : 0
+                const total = pass + fail
+                const retention = total > 0 ? `${Math.round((pass / total) * 100)}%` : "N/A"
+                return (
+                  <TableRow key={period}>
+                    <TableCell className="font-medium">{label}</TableCell>
+                    <TableCell className="text-right tabular-nums">{pass}</TableCell>
+                    <TableCell className="text-right tabular-nums">{fail}</TableCell>
+                    <TableCell className="text-right tabular-nums">{retention}</TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
         )}
       </CardContent>
     </Card>
