@@ -3448,11 +3448,14 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
       cards, then replays ~75 days of FSRS study through `apply_review_at` (the
       real scheduler + snapshot path), guaranteeing ≥1 review today, reviews
       spread across days/hours, mixed ratings, and review-state cards with an
-      interval ≥ 1. Fixed-seed; `--reset` rebuilds only Alice's and Charlie's
-      history for those cards. Also seeds Charlie (student 3, class 1) with
-      ~15 low-retention, 8–30-day-old reviews so the dashboard's class-retention
-      and attention (`inactive_7d`/`low_retention`) paths have data. Supports the
-      shell's stats smoke suite.
+      interval ≥ 1. Fixed-seed; `--reset` rebuilds only Alice's, Charlie's and
+      Dana's history for those cards. Also seeds Charlie (student 3, inactive) and
+      Dana (active, low retention), both class-1 members, with ~15 low-retention
+      reviews each so the dashboard's class-retention and both attention reason
+      labels (`inactive_7d`/`low_retention`) render. Dashboard attention rows are
+      emitted **per class** (dedup keyed by `(student, class)`), matching the
+      struct's `class_name` and the shell's student/class/reason keys. Supports
+      the shell's stats smoke suite.
 - [ ] **Browser security tests** (Playwright, shell): template JS cannot reach the
       host/storage/network; the import flow renders against simulated stats.
       → shell agent scope (Phase 8).

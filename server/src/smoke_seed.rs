@@ -4,23 +4,25 @@
 //!
 //! It is deliberately **separate** from the full simulated-school seed
 //! (`seed_sim`): this one touches only school 1 — deck 1 ("Biology 101"), its 10
-//! seed cards, Alice (user 1, `teacher@school1.com`), and Charlie (user 3,
-//! `student@school1.com`, a class-1 student).
+//! seed cards, Alice (user 1, `teacher@school1.com`), Charlie (user 3,
+//! `student@school1.com`), and Dana (`dana@school1.com`) — all class-1 members.
 //!
 //! What it guarantees:
 //! - deck 1 ("Biology 101") and its 10 notes/cards exist (restored if deleted);
-//! - class 1 (owned by Alice) exists with Charlie as a student member;
+//! - class 1 (owned by Alice) exists with Charlie and Dana as student members;
 //! - Alice has FSRS study history replayed through the real `apply_review_at`
 //!   path (so `interval_before`/`stability_before` and `reviewed_at` are set),
 //!   spread across ~75 days and varied hours, with mixed ratings;
 //! - at least one review today (for Alice);
 //! - some cards end in the `review` state with a >= 1 day interval;
-//! - Charlie has a small, deterministic set of reviews, all 8–30 days old with
-//!   ~1/3 rated >= 3, so the dashboard flags him both `inactive_7d` and
-//!   `low_retention` and class 1's retention/last-activity are non-empty.
+//! - Charlie has ~15 reviews, all 8–30 days old with ~1/3 rated >= 3, so he is
+//!   dashboard `inactive_7d` and `low_retention`;
+//! - Dana has ~15 reviews spread over 30 days with ~1/3 rated >= 3, the most
+//!   recent 2–6 days ago (active), so she is `low_retention` but not inactive —
+//!   exercising both attention branches with distinct reason labels.
 //!
-//! Deterministic (fixed-seed xorshift RNG) and fast (a couple hundred reviews).
-//! `--reset` rebuilds only Alice's and Charlie's history for these 10 cards.
+//! Deterministic (fixed-seed xorshift RNG) and fast (a few hundred reviews).
+//! `--reset` rebuilds only Alice's, Charlie's and Dana's history for these cards.
 
 use chrono::{DateTime, Days, Duration, NaiveDate, Utc};
 use sqlx::PgPool;
@@ -30,8 +32,8 @@ use crate::handlers::reviews::apply_review_at;
 /// Alice — the teacher the smoke suite signs in as (`teacher@school1.com`).
 const ALICE_ID: i64 = 1;
 
-/// Charlie — a student in class 1 (`student@school1.com`), used to exercise the
-/// dashboard's class-retention / attention paths.
+/// Charlie — a student in class 1 (`student@school1.com`), inactive + low
+/// retention (drives `inactive_7d`).
 const CHARLIE_ID: i64 = 3;
 
 /// The dev-seed note types/deck/cards this fixture owns (deck 1, cards 1..=10).
@@ -41,8 +43,8 @@ const CARD_IDS: [i64; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const ALICE_PASSWORD_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$7ArQkDZAbK6WWtSMDD3swg$KzG8ucoLFw86POIGm9cZotQJiG/vM+R+Drsz19SgAvo";
 
-/// Argon2id hash of `stud123` (matches the dev seed) so Charlie can log in.
-const CHARLIE_PASSWORD_HASH: &str =
+/// Argon2id hash of `stud123` (matches the dev seed) so the students can log in.
+const STUDENT_PASSWORD_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$Q2CRjpZ1fVPtBf5SUR8Klg$e5XdI09f5EKMj4GMGCojXrWirexuuA2nwiI1QGPaNUQ";
 
 /// Options controlling the fixture.
@@ -52,7 +54,7 @@ pub struct SmokeOptions {
     pub days: i64,
     /// RNG seed (fixed ⇒ reproducible study pattern).
     pub seed: u64,
-    /// Delete Alice's existing history for these cards first, then re-simulate.
+    /// Delete the seeded users' existing history for these cards, then re-simulate.
     pub reset: bool,
 }
 
@@ -71,9 +73,9 @@ impl Default for SmokeOptions {
 pub struct SmokeSummary {
     /// Reviews inserted for Alice by this run (0 when it was a no-op).
     pub reviews_added: usize,
-    /// Reviews inserted for Charlie by this run (0 when it was a no-op).
     pub charlie_reviews_added: usize,
-    /// Whether the fixture found existing history for both users and skipped.
+    pub dana_reviews_added: usize,
+    /// Whether the fixture found existing history for every user and skipped.
     pub already_seeded: bool,
     pub total_reviews: i64,
     pub reviews_today: i64,
@@ -81,9 +83,10 @@ pub struct SmokeSummary {
     pub review_state_cards: i64,
     pub interval_reviews: i64,
     pub distinct_ratings: i64,
-    /// Charlie's review totals (for the dashboard attention paths).
     pub charlie_total_reviews: i64,
     pub charlie_good_reviews: i64,
+    pub dana_total_reviews: i64,
+    pub dana_good_reviews: i64,
 }
 
 /// Small deterministic RNG (xorshift64*) so the pattern is reproducible without
@@ -117,10 +120,32 @@ impl Rng {
     }
 }
 
-/// Ensure deck 1, its note type/template, its 10 notes, and their 10 cards all
-/// exist — restoring anything that was deleted. Idempotent.
-async fn ensure_baseline(pool: &PgPool) -> Result<(), String> {
-    // System school (owns the global default preset) + the dev school.
+/// Resolve Dana's id by email (creating her if absent), without relying on a
+/// fixed id or the `users` identity sequence (which explicit-id seeds leave
+/// unadvanced). Returns her id.
+async fn ensure_dana(pool: &PgPool) -> Result<i64, String> {
+    if let Some(id) = sqlx::query_scalar("SELECT id FROM users WHERE email = 'dana@school1.com'")
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(id);
+    }
+    sqlx::query_scalar(
+        "INSERT INTO users (id, school_id, email, password_hash, role, first_name, last_name) \
+         SELECT COALESCE(MAX(id), 0) + 1, 1, 'dana@school1.com', $1, 'student', 'Dana', 'Lee' \
+         FROM users RETURNING id",
+    )
+    .bind(STUDENT_PASSWORD_HASH)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Ensure the baseline content (deck/notes/cards, users, class + membership)
+/// exists — restoring anything deleted. Returns Dana's id.
+async fn ensure_baseline(pool: &PgPool) -> Result<i64, String> {
+    // System + dev schools.
     sqlx::query("INSERT INTO schools (id, name) VALUES (0, 'System') ON CONFLICT DO NOTHING")
         .execute(pool)
         .await
@@ -161,19 +186,21 @@ async fn ensure_baseline(pool: &PgPool) -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?;
 
-    // Charlie (student@school1.com, id 3) — a student in class 1.
+    // Charlie (student@school1.com, id 3).
     sqlx::query(
         "INSERT INTO users (id, school_id, email, password_hash, role, first_name, last_name) \
          VALUES (3, 1, 'student@school1.com', $1, 'student', 'Charlie', 'Smith') \
          ON CONFLICT DO NOTHING",
     )
-    .bind(CHARLIE_PASSWORD_HASH)
+    .bind(STUDENT_PASSWORD_HASH)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
 
-    // Class 1 (owned by Alice) + Charlie's membership, so the dashboard's
-    // class-retention / attention queries have a class with student reviews.
+    // Dana (email-resolved id).
+    let dana_id = ensure_dana(pool).await?;
+
+    // Class 1 (owned by Alice) + both students' membership.
     sqlx::query(
         "INSERT INTO classes (id, school_id, name, description, created_by) \
          VALUES (1, 1, 'Biology 101', 'Introduction to biology', 1) ON CONFLICT DO NOTHING",
@@ -181,13 +208,16 @@ async fn ensure_baseline(pool: &PgPool) -> Result<(), String> {
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO class_members (class_id, user_id, role, joined_at) \
-         VALUES (1, 3, 'student', NOW()) ON CONFLICT DO NOTHING",
-    )
-    .execute(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    for student in [CHARLIE_ID, dana_id] {
+        sqlx::query(
+            "INSERT INTO class_members (class_id, user_id, role, joined_at) \
+             VALUES (1, $1, 'student', NOW()) ON CONFLICT DO NOTHING",
+        )
+        .bind(student)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
 
     // Note type 1 (Basic) + its single template.
     sqlx::query(
@@ -257,7 +287,7 @@ async fn ensure_baseline(pool: &PgPool) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
 
-    Ok(())
+    Ok(dana_id)
 }
 
 /// Pick a rating for a review. New cards graduate fast (Good/Easy); mature
@@ -328,22 +358,44 @@ async fn reset_student(pool: &PgPool, student_id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// Per-student review counts on the fixture cards.
+async fn student_counts(pool: &PgPool, student_id: i64) -> Result<(i64, i64), String> {
+    let cards = CARD_IDS.to_vec();
+    let total: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2)")
+            .bind(student_id)
+            .bind(&cards)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    let good: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2) AND rating >= 3",
+    )
+    .bind(student_id)
+    .bind(&cards)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok((total, good))
+}
+
 /// Read back the fixture's current shape.
 async fn summarize(
     pool: &PgPool,
     reviews_added: usize,
     charlie_reviews_added: usize,
+    dana_reviews_added: usize,
+    dana_id: i64,
     already_seeded: bool,
 ) -> Result<SmokeSummary, String> {
     let cards = CARD_IDS.to_vec();
-    let total_reviews: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2)",
-    )
-    .bind(ALICE_ID)
-    .bind(&cards)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    let total_reviews: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2)")
+            .bind(ALICE_ID)
+            .bind(&cards)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| e.to_string())?;
     let reviews_today: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2) \
          AND reviewed_at >= DATE_TRUNC('day', NOW())",
@@ -388,26 +440,14 @@ async fn summarize(
     .fetch_one(pool)
     .await
     .map_err(|e| e.to_string())?;
-    let charlie_total_reviews: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2)",
-    )
-    .bind(CHARLIE_ID)
-    .bind(&cards)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-    let charlie_good_reviews: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2) AND rating >= 3",
-    )
-    .bind(CHARLIE_ID)
-    .bind(&cards)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+
+    let (charlie_total_reviews, charlie_good_reviews) = student_counts(pool, CHARLIE_ID).await?;
+    let (dana_total_reviews, dana_good_reviews) = student_counts(pool, dana_id).await?;
 
     Ok(SmokeSummary {
         reviews_added,
         charlie_reviews_added,
+        dana_reviews_added,
         already_seeded,
         total_reviews,
         reviews_today,
@@ -417,6 +457,8 @@ async fn summarize(
         distinct_ratings,
         charlie_total_reviews,
         charlie_good_reviews,
+        dana_total_reviews,
+        dana_good_reviews,
     })
 }
 
@@ -428,31 +470,46 @@ pub async fn seed_smoke(pool: &PgPool, opts: &SmokeOptions) -> Result<SmokeSumma
 
     // Always ensure the baseline content (restores deleted deck/notes/cards,
     // and the class/students the dashboard needs).
-    ensure_baseline(pool).await?;
+    let dana_id = ensure_baseline(pool).await?;
 
     if opts.reset {
         reset_student(pool, ALICE_ID).await?;
         reset_student(pool, CHARLIE_ID).await?;
+        reset_student(pool, dana_id).await?;
     }
 
     let alice_existing = count_reviews(pool, ALICE_ID).await?;
     let charlie_existing = count_reviews(pool, CHARLIE_ID).await?;
+    let dana_existing = count_reviews(pool, dana_id).await?;
 
-    // Seed whichever side is missing (both after --reset), without duplicating
-    // an already-seeded side.
+    // Seed whichever side is missing (all after --reset), without duplicating an
+    // already-seeded side.
     let reviews_added = if alice_existing == 0 {
         simulate_alice(pool, opts).await?
     } else {
         0
     };
     let charlie_reviews_added = if charlie_existing == 0 {
-        simulate_charlie(pool, opts).await?
+        simulate_low_retention_student(pool, opts, CHARLIE_ID, 0xC0FF_EE5E_ED, false).await?
+    } else {
+        0
+    };
+    let dana_reviews_added = if dana_existing == 0 {
+        simulate_low_retention_student(pool, opts, dana_id, 0xD00D_5EED, true).await?
     } else {
         0
     };
 
-    let already_seeded = alice_existing > 0 && charlie_existing > 0;
-    summarize(pool, reviews_added, charlie_reviews_added, already_seeded).await
+    let already_seeded = alice_existing > 0 && charlie_existing > 0 && dana_existing > 0;
+    summarize(
+        pool,
+        reviews_added,
+        charlie_reviews_added,
+        dana_reviews_added,
+        dana_id,
+        already_seeded,
+    )
+    .await
 }
 
 /// Replay Alice's ~`days` of FSRS study through the real `apply_review_at` path
@@ -532,13 +589,18 @@ async fn simulate_alice(pool: &PgPool, opts: &SmokeOptions) -> Result<usize, Str
     Ok(reviews_added)
 }
 
-/// Seed Charlie (student user 3) with a small, deterministic set of reviews on
-/// cards 1..=10, all dated 8–30 days ago, with ~1/3 rated >= 3. This makes him
-/// both `inactive_7d` (nothing in the last 7 days) and `low_retention`
-/// (>= 10 reviews, < 50% good) on the teacher dashboard, and gives class 1 a
-/// non-zero retention and a non-null last-activity. Returns reviews added.
-async fn simulate_charlie(pool: &PgPool, opts: &SmokeOptions) -> Result<usize, String> {
-    let mut rng = Rng::new(opts.seed ^ 0xC0FF_EE5E_ED);
+/// Seed a low-retention student with 15 deterministic reviews on cards 1..=10,
+/// a fixed 5/15 (~33%) good ratio (below 50%), and no review today. When
+/// `active` is true the most recent review is 2–6 days ago (not `inactive_7d`);
+/// otherwise every review is 8–30 days old (inactive). Returns reviews added.
+async fn simulate_low_retention_student(
+    pool: &PgPool,
+    opts: &SmokeOptions,
+    student_id: i64,
+    seed_salt: u64,
+    active: bool,
+) -> Result<usize, String> {
+    let mut rng = Rng::new(opts.seed ^ seed_salt);
     let today = Utc::now().date_naive();
     let mut added = 0usize;
 
@@ -554,7 +616,17 @@ async fn simulate_charlie(pool: &PgPool, opts: &SmokeOptions) -> Result<usize, S
         };
 
         let card = CARD_IDS[rng.below(CARD_IDS.len() as u64) as usize];
-        let days_ago = 8 + rng.below(23); // 8..=30 days ago (inactive, never today)
+        // Active: 2..=30 days ago (force the first into 2..=6 so the most recent
+        // is recent). Inactive: 8..=30 days ago. Never today either way.
+        let days_ago: u64 = if active {
+            if i == 0 {
+                2 + rng.below(5)
+            } else {
+                2 + rng.below(29)
+            }
+        } else {
+            8 + rng.below(23)
+        };
         let hour = 8 + rng.below(12) as u32;
         let minute = rng.below(60) as u32;
         let day = today - Days::new(days_ago);
@@ -565,7 +637,7 @@ async fn simulate_charlie(pool: &PgPool, opts: &SmokeOptions) -> Result<usize, S
              state_before, interday, interval_before, stability_before) \
              VALUES ($1, $2, $3, $4, $5, 'review', FALSE, 5, 8.0)",
         )
-        .bind(CHARLIE_ID)
+        .bind(student_id)
         .bind(card)
         .bind(rating)
         .bind(at)

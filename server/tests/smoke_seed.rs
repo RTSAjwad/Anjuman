@@ -134,38 +134,39 @@ async fn smoke_seed_reset_rebuilds_only_alice() {
     assert_eq!(survived, Some(other_user), "--reset must not touch other users");
 }
 
-/// Charlie is seeded so the teacher dashboard's class-retention and attention
-/// paths are exercised with data: he is `inactive_7d` and `low_retention`, and
-/// class 1 gets a non-zero retention and a non-null last-activity.
+/// Charlie (inactive) and Dana (active-but-low) exercise both dashboard
+/// attention branches with distinct reason labels, and class 1 gets non-zero
+/// retention and a non-null (recent) last-activity.
 #[tokio::test]
-async fn smoke_seed_charlie_triggers_dashboard_attention() {
+async fn smoke_seed_attention_paths_have_data_and_reasons() {
     let _guard = common::db_guard().await;
     let app = common::TestApp::new().await;
     seed_smoke(&app.db, &opts(false)).await.expect("seed");
 
     let cards: Vec<i64> = (1..=10).collect();
-    let total: i64 = sqlx::query_scalar(
+    let dana_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE email = 'dana@school1.com'")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+
+    // Charlie: >= 10 reviews, < 50% good, nothing in the last 7 days.
+    let charlie_total: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM reviews WHERE student_id = 3 AND card_id = ANY($1)",
     )
     .bind(&cards)
     .fetch_one(&app.db)
     .await
     .unwrap();
-    let good: i64 = sqlx::query_scalar(
+    let charlie_good: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM reviews WHERE student_id = 3 AND card_id = ANY($1) AND rating >= 3",
     )
     .bind(&cards)
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert!(total >= 10, "Charlie needs >= 10 reviews, got {total}");
-    assert!(
-        (good as f64) / (total as f64) < 0.5,
-        "Charlie should be low-retention: {good}/{total}"
-    );
-
-    // Nothing within the last 7 days (so he is inactive_7d).
-    let recent: i64 = sqlx::query_scalar(
+    assert!(charlie_total >= 10);
+    assert!((charlie_good as f64) / (charlie_total as f64) < 0.5);
+    let charlie_recent: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM reviews WHERE student_id = 3 AND card_id = ANY($1) \
          AND reviewed_at >= DATE_TRUNC('day', NOW()) - INTERVAL '7 days'",
     )
@@ -173,18 +174,56 @@ async fn smoke_seed_charlie_triggers_dashboard_attention() {
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert_eq!(recent, 0, "Charlie must have no review in the last 7 days");
+    assert_eq!(
+        charlie_recent, 0,
+        "Charlie must be inactive (no review in 7 days)"
+    );
 
-    // A student member of class 1.
-    let member: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM class_members WHERE class_id = 1 AND user_id = 3",
+    // Dana: >= 10 reviews, < 50% good, most recent review 2-6 days ago.
+    let dana_total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2)",
     )
+    .bind(dana_id)
+    .bind(&cards)
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert_eq!(member, 1);
+    let dana_good: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2) AND rating >= 3",
+    )
+    .bind(dana_id)
+    .bind(&cards)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    assert!(dana_total >= 10);
+    assert!((dana_good as f64) / (dana_total as f64) < 0.5);
 
-    // Teacher dashboard reflects his data.
+    let dana_last: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT MAX(reviewed_at) FROM reviews WHERE student_id = $1 AND card_id = ANY($2)",
+    )
+    .bind(dana_id)
+    .bind(&cards)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    let days_since = (chrono::Utc::now() - dana_last).num_days();
+    assert!(
+        (2..=6).contains(&days_since),
+        "Dana's most recent review should be 2-6 days ago, got {days_since}"
+    );
+
+    // Both are class-1 members.
+    let members: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM class_members WHERE class_id = 1 AND user_id IN (3, $1)",
+    )
+    .bind(dana_id)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    assert_eq!(members, 2);
+
+    // Teacher dashboard: both reason labels, class retention/activity non-empty.
     let token = app.token(1, common::UserRole::Teacher);
     let res = app
         .app
@@ -208,17 +247,32 @@ async fn smoke_seed_charlie_triggers_dashboard_attention() {
         class["avg_retention"].as_f64().unwrap_or(0.0) > 0.0,
         "class avg_retention should be non-zero, body: {body}"
     );
-    assert!(
-        !class["last_activity"].is_null(),
-        "class last_activity should be non-null"
-    );
-    assert_eq!(body["reviews_today"], 0, "Charlie has no review today");
+    assert!(!class["last_activity"].is_null());
+    assert_eq!(body["reviews_today"], 0);
 
     let attention = body["attention_needed"]
         .as_array()
         .expect("attention_needed array");
+    let charlie: Vec<_> = attention.iter().filter(|a| a["student_id"] == 3).collect();
     assert!(
-        attention.iter().any(|a| a["student_id"] == 3),
-        "Charlie should be flagged for attention, body: {body}"
+        charlie.iter().any(|a| a["reason"] == "inactive_7d"),
+        "Charlie should be inactive_7d, body: {body}"
+    );
+    assert!(
+        charlie.iter().all(|a| a["reason"] != "low_retention"),
+        "Charlie should not also be low_retention in the same class"
+    );
+
+    let dana: Vec<_> = attention
+        .iter()
+        .filter(|a| a["student_id"] == dana_id)
+        .collect();
+    assert!(
+        dana.iter().any(|a| a["reason"] == "low_retention"),
+        "Dana should be low_retention, body: {body}"
+    );
+    assert!(
+        dana.iter().all(|a| a["reason"] != "inactive_7d"),
+        "Dana should not be inactive_7d (recent review)"
     );
 }

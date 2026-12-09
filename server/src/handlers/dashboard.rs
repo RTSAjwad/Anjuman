@@ -271,7 +271,14 @@ pub async fn dashboard(
             } else {
                 0.0
             };
-            if !attention_needed.iter().any(|a| a.student_id == s.id) {
+            // Per-class dedup: the inactive loop emits one row per (student,
+            // class), and a student may legitimately be inactive in one class
+            // while low-retention in another. Only suppress the low_retention row
+            // when the same student is already flagged *for this class*.
+            if !attention_needed
+                .iter()
+                .any(|a| a.student_id == s.id && a.class_name == class.name)
+            {
                 attention_needed.push(AttentionStudent {
                     student_id: s.id,
                     email: s.email,
