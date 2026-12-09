@@ -272,8 +272,8 @@ export function DashboardScreen({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {dashboard.attention_needed.map((s) => (
-                  <TableRow key={String(s.student_id)}>
+                {dashboard.attention_needed.map((s, i) => (
+                  <TableRow key={`${s.student_id}-${s.class_name}-${s.reason}-${i}`}>
                     <TableCell className="font-medium">{s.email}</TableCell>
                     <TableCell>{s.class_name}</TableCell>
                     <TableCell>
