@@ -3371,10 +3371,22 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
 > fidelity and MathJax are general-deck follow-ups, and the `GET /media/{id}`
 > endpoint itself is Phase 5.
 
-#### US-12.4 — Secure template-JS runtime (Phase 4)  `[ ]`
+#### US-12.4 — Secure template-JS runtime (Phase 4)  `[~]`
 
-- [ ] Implement `template-js-sandbox.md` (sandboxed iframe, strict CSP, JS-API
-      shim, `pycmd` allowlist, timeouts); the Phase 7 security tests pass.
+- [x] **Core** (`server/src/sandbox.rs`): strict CSP (no network, no
+      `unsafe-eval`, no remote hosts), the `pycmd` allowlist (add-on-less), the
+      Anki JS-API shim (`pycmd`, `anki.qFade`, bounded `setInterval` teardown,
+      error reporting, `anki:ready`/`anki:rendered` handshake), `iframe_sandbox_attr()`
+      (`allow-scripts`, **no** `allow-same-origin`), and a self-contained
+      card-document builder (CSP `<meta>` first, note-type styling + shim
+      injected, rendered side embedded). Unit tests cover CSP completeness,
+      the allowlist, the shim surface, and document ordering.
+- [ ] **Shell** (Phase 8): render each card side in a `sandbox="allow-scripts"`
+      iframe from the builder; enforce the host-side `pycmd` allowlist and
+      watchdog timeouts.
+- [ ] **Browser security tests** (Playwright, Phase 7): template JS cannot reach
+      the parent/app-origin storage, cannot make network requests, and infinite
+      loops are killed by the timeout.
 
 #### US-12.5 — Media serving (Phase 5)  `[ ]`
 
