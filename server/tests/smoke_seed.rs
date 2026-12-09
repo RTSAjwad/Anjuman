@@ -8,6 +8,10 @@
 mod common;
 
 use anjuman_server::smoke_seed::{seed_smoke, SmokeOptions};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use tower::ServiceExt;
 
 fn opts(reset: bool) -> SmokeOptions {
     SmokeOptions {
@@ -128,4 +132,93 @@ async fn smoke_seed_reset_rebuilds_only_alice() {
         .await
         .unwrap();
     assert_eq!(survived, Some(other_user), "--reset must not touch other users");
+}
+
+/// Charlie is seeded so the teacher dashboard's class-retention and attention
+/// paths are exercised with data: he is `inactive_7d` and `low_retention`, and
+/// class 1 gets a non-zero retention and a non-null last-activity.
+#[tokio::test]
+async fn smoke_seed_charlie_triggers_dashboard_attention() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    seed_smoke(&app.db, &opts(false)).await.expect("seed");
+
+    let cards: Vec<i64> = (1..=10).collect();
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM reviews WHERE student_id = 3 AND card_id = ANY($1)",
+    )
+    .bind(&cards)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    let good: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM reviews WHERE student_id = 3 AND card_id = ANY($1) AND rating >= 3",
+    )
+    .bind(&cards)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    assert!(total >= 10, "Charlie needs >= 10 reviews, got {total}");
+    assert!(
+        (good as f64) / (total as f64) < 0.5,
+        "Charlie should be low-retention: {good}/{total}"
+    );
+
+    // Nothing within the last 7 days (so he is inactive_7d).
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM reviews WHERE student_id = 3 AND card_id = ANY($1) \
+         AND reviewed_at >= DATE_TRUNC('day', NOW()) - INTERVAL '7 days'",
+    )
+    .bind(&cards)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    assert_eq!(recent, 0, "Charlie must have no review in the last 7 days");
+
+    // A student member of class 1.
+    let member: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM class_members WHERE class_id = 1 AND user_id = 3",
+    )
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    assert_eq!(member, 1);
+
+    // Teacher dashboard reflects his data.
+    let token = app.token(1, common::UserRole::Teacher);
+    let res = app
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/dashboard")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+
+    let class = &body["classes"][0];
+    assert!(
+        class["avg_retention"].as_f64().unwrap_or(0.0) > 0.0,
+        "class avg_retention should be non-zero, body: {body}"
+    );
+    assert!(
+        !class["last_activity"].is_null(),
+        "class last_activity should be non-null"
+    );
+    assert_eq!(body["reviews_today"], 0, "Charlie has no review today");
+
+    let attention = body["attention_needed"]
+        .as_array()
+        .expect("attention_needed array");
+    assert!(
+        attention.iter().any(|a| a["student_id"] == 3),
+        "Charlie should be flagged for attention, body: {body}"
+    );
 }

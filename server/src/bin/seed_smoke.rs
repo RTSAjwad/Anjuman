@@ -47,13 +47,16 @@ async fn run() -> Result<(), String> {
     } else {
         println!(
             "seeded {} reviews for Alice ({} today, {} distinct days, ratings={}, \
-             review-state cards={}, reviews with interval_before={})",
+             review-state cards={}, interval_before={}) and {} for Charlie ({} total, {} good)",
             summary.reviews_added,
             summary.reviews_today,
             summary.distinct_days,
             summary.distinct_ratings,
             summary.review_state_cards,
             summary.interval_reviews,
+            summary.charlie_reviews_added,
+            summary.charlie_total_reviews,
+            summary.charlie_good_reviews,
         );
     }
     Ok(())

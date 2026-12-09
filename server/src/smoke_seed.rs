@@ -3,19 +3,24 @@
 //! something to render.
 //!
 //! It is deliberately **separate** from the full simulated-school seed
-//! (`seed_sim`): this one touches only school 1, deck 1 ("Biology 101"), its 10
-//! seed cards, and Alice (user 1, `teacher@school1.com`).
+//! (`seed_sim`): this one touches only school 1 — deck 1 ("Biology 101"), its 10
+//! seed cards, Alice (user 1, `teacher@school1.com`), and Charlie (user 3,
+//! `student@school1.com`, a class-1 student).
 //!
 //! What it guarantees:
 //! - deck 1 ("Biology 101") and its 10 notes/cards exist (restored if deleted);
+//! - class 1 (owned by Alice) exists with Charlie as a student member;
 //! - Alice has FSRS study history replayed through the real `apply_review_at`
 //!   path (so `interval_before`/`stability_before` and `reviewed_at` are set),
 //!   spread across ~75 days and varied hours, with mixed ratings;
-//! - at least one review today;
-//! - some cards end in the `review` state with a >= 1 day interval.
+//! - at least one review today (for Alice);
+//! - some cards end in the `review` state with a >= 1 day interval;
+//! - Charlie has a small, deterministic set of reviews, all 8–30 days old with
+//!   ~1/3 rated >= 3, so the dashboard flags him both `inactive_7d` and
+//!   `low_retention` and class 1's retention/last-activity are non-empty.
 //!
 //! Deterministic (fixed-seed xorshift RNG) and fast (a couple hundred reviews).
-//! `--reset` rebuilds only Alice's history for these 10 cards.
+//! `--reset` rebuilds only Alice's and Charlie's history for these 10 cards.
 
 use chrono::{DateTime, Days, Duration, NaiveDate, Utc};
 use sqlx::PgPool;
@@ -25,12 +30,20 @@ use crate::handlers::reviews::apply_review_at;
 /// Alice — the teacher the smoke suite signs in as (`teacher@school1.com`).
 const ALICE_ID: i64 = 1;
 
+/// Charlie — a student in class 1 (`student@school1.com`), used to exercise the
+/// dashboard's class-retention / attention paths.
+const CHARLIE_ID: i64 = 3;
+
 /// The dev-seed note types/deck/cards this fixture owns (deck 1, cards 1..=10).
 const CARD_IDS: [i64; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 /// Argon2id hash of `teach123` (matches the dev seed) so Alice can log in.
 const ALICE_PASSWORD_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$7ArQkDZAbK6WWtSMDD3swg$KzG8ucoLFw86POIGm9cZotQJiG/vM+R+Drsz19SgAvo";
+
+/// Argon2id hash of `stud123` (matches the dev seed) so Charlie can log in.
+const CHARLIE_PASSWORD_HASH: &str =
+    "$argon2id$v=19$m=19456,t=2,p=1$Q2CRjpZ1fVPtBf5SUR8Klg$e5XdI09f5EKMj4GMGCojXrWirexuuA2nwiI1QGPaNUQ";
 
 /// Options controlling the fixture.
 #[derive(Debug, Clone)]
@@ -56,9 +69,11 @@ impl Default for SmokeOptions {
 /// What the fixture did / what it produced.
 #[derive(Debug, Clone, Default)]
 pub struct SmokeSummary {
-    /// Reviews inserted by this run (0 when it was a no-op).
+    /// Reviews inserted for Alice by this run (0 when it was a no-op).
     pub reviews_added: usize,
-    /// Whether the fixture found existing history and skipped (no `--reset`).
+    /// Reviews inserted for Charlie by this run (0 when it was a no-op).
+    pub charlie_reviews_added: usize,
+    /// Whether the fixture found existing history for both users and skipped.
     pub already_seeded: bool,
     pub total_reviews: i64,
     pub reviews_today: i64,
@@ -66,6 +81,9 @@ pub struct SmokeSummary {
     pub review_state_cards: i64,
     pub interval_reviews: i64,
     pub distinct_ratings: i64,
+    /// Charlie's review totals (for the dashboard attention paths).
+    pub charlie_total_reviews: i64,
+    pub charlie_good_reviews: i64,
 }
 
 /// Small deterministic RNG (xorshift64*) so the pattern is reproducible without
@@ -139,6 +157,34 @@ async fn ensure_baseline(pool: &PgPool) -> Result<(), String> {
          ON CONFLICT DO NOTHING",
     )
     .bind(ALICE_PASSWORD_HASH)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // Charlie (student@school1.com, id 3) — a student in class 1.
+    sqlx::query(
+        "INSERT INTO users (id, school_id, email, password_hash, role, first_name, last_name) \
+         VALUES (3, 1, 'student@school1.com', $1, 'student', 'Charlie', 'Smith') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(CHARLIE_PASSWORD_HASH)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // Class 1 (owned by Alice) + Charlie's membership, so the dashboard's
+    // class-retention / attention queries have a class with student reviews.
+    sqlx::query(
+        "INSERT INTO classes (id, school_id, name, description, created_by) \
+         VALUES (1, 1, 'Biology 101', 'Introduction to biology', 1) ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO class_members (class_id, user_id, role, joined_at) \
+         VALUES (1, 3, 'student', NOW()) ON CONFLICT DO NOTHING",
+    )
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -253,17 +299,28 @@ async fn ensure_new_states(pool: &PgPool) -> Result<(), String> {
     Ok(())
 }
 
-/// Delete only Alice's history for these 10 cards (leaves everything else).
-async fn reset_alice(pool: &PgPool) -> Result<(), String> {
+/// Count a student's reviews on the fixture cards.
+async fn count_reviews(pool: &PgPool, student_id: i64) -> Result<i64, String> {
+    let cards = CARD_IDS.to_vec();
+    sqlx::query_scalar("SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2)")
+        .bind(student_id)
+        .bind(&cards)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Delete only `student_id`'s history for these 10 cards (leaves everything else).
+async fn reset_student(pool: &PgPool, student_id: i64) -> Result<(), String> {
     let cards = CARD_IDS.to_vec();
     sqlx::query("DELETE FROM reviews WHERE student_id = $1 AND card_id = ANY($2)")
-        .bind(ALICE_ID)
+        .bind(student_id)
         .bind(&cards)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM student_card_states WHERE student_id = $1 AND card_id = ANY($2)")
-        .bind(ALICE_ID)
+        .bind(student_id)
         .bind(&cards)
         .execute(pool)
         .await
@@ -272,7 +329,12 @@ async fn reset_alice(pool: &PgPool) -> Result<(), String> {
 }
 
 /// Read back the fixture's current shape.
-async fn summarize(pool: &PgPool, reviews_added: usize, already_seeded: bool) -> Result<SmokeSummary, String> {
+async fn summarize(
+    pool: &PgPool,
+    reviews_added: usize,
+    charlie_reviews_added: usize,
+    already_seeded: bool,
+) -> Result<SmokeSummary, String> {
     let cards = CARD_IDS.to_vec();
     let total_reviews: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2)",
@@ -326,9 +388,26 @@ async fn summarize(pool: &PgPool, reviews_added: usize, already_seeded: bool) ->
     .fetch_one(pool)
     .await
     .map_err(|e| e.to_string())?;
+    let charlie_total_reviews: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2)",
+    )
+    .bind(CHARLIE_ID)
+    .bind(&cards)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let charlie_good_reviews: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2) AND rating >= 3",
+    )
+    .bind(CHARLIE_ID)
+    .bind(&cards)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
 
     Ok(SmokeSummary {
         reviews_added,
+        charlie_reviews_added,
         already_seeded,
         total_reviews,
         reviews_today,
@@ -336,6 +415,8 @@ async fn summarize(pool: &PgPool, reviews_added: usize, already_seeded: bool) ->
         review_state_cards,
         interval_reviews,
         distinct_ratings,
+        charlie_total_reviews,
+        charlie_good_reviews,
     })
 }
 
@@ -345,26 +426,39 @@ pub async fn seed_smoke(pool: &PgPool, opts: &SmokeOptions) -> Result<SmokeSumma
         return Err("--days must be positive".to_string());
     }
 
-    // Always ensure the baseline content (restores deleted deck/notes/cards).
+    // Always ensure the baseline content (restores deleted deck/notes/cards,
+    // and the class/students the dashboard needs).
     ensure_baseline(pool).await?;
 
-    let cards = CARD_IDS.to_vec();
-    let existing: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM reviews WHERE student_id = $1 AND card_id = ANY($2)",
-    )
-    .bind(ALICE_ID)
-    .bind(&cards)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    if existing > 0 && !opts.reset {
-        return summarize(pool, 0, true).await;
-    }
     if opts.reset {
-        reset_alice(pool).await?;
+        reset_student(pool, ALICE_ID).await?;
+        reset_student(pool, CHARLIE_ID).await?;
     }
 
+    let alice_existing = count_reviews(pool, ALICE_ID).await?;
+    let charlie_existing = count_reviews(pool, CHARLIE_ID).await?;
+
+    // Seed whichever side is missing (both after --reset), without duplicating
+    // an already-seeded side.
+    let reviews_added = if alice_existing == 0 {
+        simulate_alice(pool, opts).await?
+    } else {
+        0
+    };
+    let charlie_reviews_added = if charlie_existing == 0 {
+        simulate_charlie(pool, opts).await?
+    } else {
+        0
+    };
+
+    let already_seeded = alice_existing > 0 && charlie_existing > 0;
+    summarize(pool, reviews_added, charlie_reviews_added, already_seeded).await
+}
+
+/// Replay Alice's ~`days` of FSRS study through the real `apply_review_at` path
+/// so `interval_before`/`stability_before` and `reviewed_at` are populated.
+/// Returns the number of reviews inserted.
+async fn simulate_alice(pool: &PgPool, opts: &SmokeOptions) -> Result<usize, String> {
     ensure_new_states(pool).await?;
 
     let mut rng = Rng::new(opts.seed);
@@ -393,9 +487,8 @@ pub async fn seed_smoke(pool: &PgPool, opts: &SmokeOptions) -> Result<SmokeSumma
             .fetch_optional(pool)
             .await
             .map_err(|e| e.to_string())?;
-            let (state, due_at, reps) =
+            let (_state, due_at, reps) =
                 row.ok_or_else(|| format!("missing state for card {card}"))?;
-            let _ = state;
 
             let end_of_day = day.and_hms_opt(23, 59, 59).unwrap().and_utc();
             let eligible = reps == 0 || due_at.map(|d| d <= end_of_day).unwrap_or(true);
@@ -436,5 +529,52 @@ pub async fn seed_smoke(pool: &PgPool, opts: &SmokeOptions) -> Result<SmokeSumma
         reviews_added += 1;
     }
 
-    summarize(pool, reviews_added, false).await
+    Ok(reviews_added)
+}
+
+/// Seed Charlie (student user 3) with a small, deterministic set of reviews on
+/// cards 1..=10, all dated 8–30 days ago, with ~1/3 rated >= 3. This makes him
+/// both `inactive_7d` (nothing in the last 7 days) and `low_retention`
+/// (>= 10 reviews, < 50% good) on the teacher dashboard, and gives class 1 a
+/// non-zero retention and a non-null last-activity. Returns reviews added.
+async fn simulate_charlie(pool: &PgPool, opts: &SmokeOptions) -> Result<usize, String> {
+    let mut rng = Rng::new(opts.seed ^ 0xC0FF_EE5E_ED);
+    let today = Utc::now().date_naive();
+    let mut added = 0usize;
+
+    for i in 0..15i64 {
+        // Fixed pattern: every third review is "good" (5 of 15 ≈ 1/3), so the
+        // good ratio stays strictly below 50% regardless of the RNG stream.
+        let rating: i64 = if i % 3 == 0 {
+            if i % 2 == 0 { 3 } else { 4 }
+        } else if i % 2 == 0 {
+            1
+        } else {
+            2
+        };
+
+        let card = CARD_IDS[rng.below(CARD_IDS.len() as u64) as usize];
+        let days_ago = 8 + rng.below(23); // 8..=30 days ago (inactive, never today)
+        let hour = 8 + rng.below(12) as u32;
+        let minute = rng.below(60) as u32;
+        let day = today - Days::new(days_ago);
+        let at = day.and_hms_opt(hour, minute, 0).unwrap().and_utc();
+
+        sqlx::query(
+            "INSERT INTO reviews (student_id, card_id, rating, reviewed_at, response_time_ms, \
+             state_before, interday, interval_before, stability_before) \
+             VALUES ($1, $2, $3, $4, $5, 'review', FALSE, 5, 8.0)",
+        )
+        .bind(CHARLIE_ID)
+        .bind(card)
+        .bind(rating)
+        .bind(at)
+        .bind(1200 + rng.below(4000) as i64)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        added += 1;
+    }
+
+    Ok(added)
 }
