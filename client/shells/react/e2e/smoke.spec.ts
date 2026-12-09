@@ -168,6 +168,26 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
   // --- Dashboard ---
   await openNav(page, "Dashboard")
   await expect(page.getByText("Needs attention", { exact: true })).toBeVisible()
+
+  // Seeded by `seed-smoke`: Charlie (inactive_7d) and Dana (low_retention) in
+  // class "Biology 101". Assert both reason labels render and the class shows a
+  // non-zero retention figure. (Avoid exact global counts — the dev DB may hold
+  // unrelated manual data.)
+  const attentionCard = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText("Needs attention", { exact: true }) })
+  const bioAttention = attentionCard.locator("tr").filter({ hasText: "Biology 101" })
+  await expect(bioAttention.getByText("Inactive 7+ days")).toBeVisible()
+  await expect(bioAttention.getByText("Low retention")).toBeVisible()
+
+  const bioClassRow = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByText("Classes", { exact: true }) })
+    .locator("li")
+    .filter({ hasText: "Biology 101" })
+  await expect(bioClassRow.getByText(/\d+ students/)).toBeVisible()
+  await expect(bioClassRow.getByText(/%/)).toBeVisible()
+
   await shot(page, "teacher-dashboard")
 
   // Drill into the first class if any are listed.
