@@ -7,6 +7,13 @@ import { Label } from "./ui/label";
 import { Input } from "./ui/input";
 import { Button } from "./ui/button";
 
+// The simulation seed creates 20 students (`sim.student01@sim` … `sim.student20@sim`),
+// all sharing the seed password.
+const SIM_STUDENTS = Array.from({ length: 20 }, (_, i) => {
+  const n = String(i + 1).padStart(2, "0");
+  return { label: `S${n}`, email: `sim.student${n}@sim` };
+});
+
 export function LoginScreen() {
   const { view, update } = useCore();
   const [email, setEmail] = useState("");
@@ -22,7 +29,7 @@ export function LoginScreen() {
 
   return (
     <div className="flex min-h-dvh w-full items-center justify-center p-4">
-      <Card className="w-full max-w-sm">
+      <Card className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto">
         <CardHeader>
           <CardTitle>Sign in</CardTitle>
           <CardDescription>Enter your Anjuman credentials.</CardDescription>
@@ -61,11 +68,31 @@ export function LoginScreen() {
               {busy ? "Signing in…" : "Sign in"}
             </Button>
             <div className="flex flex-col gap-2 border-t pt-4">
-              <p className="text-xs text-muted-foreground">Quick login (dev seed):</p>
+              <p className="text-xs text-muted-foreground">Springfield High (dev seed):</p>
               <div className="grid grid-cols-3 gap-2">
                 <QuickLogin label="Teacher" email="teacher@school1.com" password="teach123" update={update} />
                 <QuickLogin label="Admin" email="admin@school1.com" password="admin123" update={update} />
                 <QuickLogin label="Student" email="student@school1.com" password="stud123" update={update} />
+              </div>
+            </div>
+            <div className="flex flex-col gap-2 border-t pt-4">
+              <p className="text-xs text-muted-foreground">Simulation school (nix run .#seed):</p>
+              <div className="grid grid-cols-3 gap-2">
+                <QuickLogin label="Sim admin" email="sim.admin@sim" password="teach123" update={update} />
+                <QuickLogin label="Teacher 1" email="sim.teacher1@sim" password="teach123" update={update} />
+                <QuickLogin label="Teacher 2" email="sim.teacher2@sim" password="teach123" update={update} />
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {SIM_STUDENTS.map((s) => (
+                  <QuickLogin
+                    key={s.email}
+                    label={s.label}
+                    email={s.email}
+                    password="teach123"
+                    update={update}
+                    size="xs"
+                  />
+                ))}
               </div>
             </div>
           </form>
@@ -80,16 +107,20 @@ function QuickLogin({
   email,
   password,
   update,
+  size,
 }: {
   label: string;
   email: string;
   password: string;
   update: (event: Event) => void;
+  size?: "xs";
 }) {
   return (
     <Button
       type="button"
       variant="outline"
+      size={size}
+      title={email}
       onClick={() => update(eventLoginSubmit(email, password))}
     >
       {label}
