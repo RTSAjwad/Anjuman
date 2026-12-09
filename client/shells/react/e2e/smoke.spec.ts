@@ -249,6 +249,15 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await expect(cardBody).toContainText(/\S/)
   await shot(page, "student-study")
 
+  // Dark mode: with the theme on "Automatic" (the default), the browser's dark
+  // color scheme resolves to night, the shell re-requests, and the core applies
+  // Anki's night base to the frame (`body.nightMode` + the #1f1f1f canvas).
+  await expect(cardFrame).not.toHaveAttribute("srcdoc", /body\.nightMode/)
+  await page.emulateMedia({ colorScheme: "dark" })
+  await expect(cardFrame).toHaveAttribute("srcdoc", /body\.nightMode/)
+  await expect(cardFrame).toHaveAttribute("srcdoc", /#1f1f1f/)
+  await shot(page, "student-study-dark")
+
   // The Dashboard nav item is gated on can_view_dashboard (teacher/admin only).
   const target = page.getByRole("button", { name: "Dashboard", exact: true })
   if ((await target.count()) === 0 || !(await target.first().isVisible())) {
