@@ -123,6 +123,19 @@
 
           just
         ];
+
+        # Pre-flight guard for the `.#anjuman` group: fail fast with a clear
+        # message if something else (e.g. a leftover manual Postgres in
+        # /tmp/anjpg) already holds 127.0.0.1:5432, so the stack never silently
+        # connects to the wrong database. Uses bash's /dev/tcp, no extra dep.
+        db-port-preflight = pkgs.writeShellScriptBin "anjuman-db-port-preflight" ''
+          if (exec 3<>/dev/tcp/127.0.0.1/5432) 2>/dev/null; then
+            echo "error: 127.0.0.1:5432 is already in use by another Postgres." >&2
+            echo "Stop it (e.g. 'pg_ctl -D /tmp/anjpg stop'), then retry 'nix run .#anjuman'." >&2
+            echo "Aborting so the dev stack does not silently reuse the wrong database." >&2
+            exit 1
+          fi
+        '';
       in {
         formatter = pkgs.alejandra;
 
@@ -191,6 +204,45 @@
               };
             in "${run}/bin/anjuman-seed-smoke";
             meta.description = "Seed the smoke-test fixture (Biology 101 + Alice's reviews)";
+          };
+
+          # `nix run .#prepare` — regenerate `server/.sqlx` offline query data.
+          # Run from the repository root. Forced online (it queries the live
+          # schema) even though the dev shells export `SQLX_OFFLINE=true`, and it
+          # does not migrate.
+          prepare = {
+            type = "app";
+            program = let
+              run = pkgs.writeShellApplication {
+                name = "anjuman-prepare";
+                runtimeInputs = server-packages;
+                text = ''
+                  cd server
+                  export DATABASE_URL="''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}"
+                  export SQLX_OFFLINE=false
+                  exec cargo sqlx prepare -- --all-targets "$@"
+                '';
+              };
+            in "${run}/bin/anjuman-prepare";
+            meta.description = "Regenerate server/.sqlx offline query data (online; no auto-migrate) — run from the repo root";
+          };
+
+          # `nix run .#prepare-check` — verify `server/.sqlx` is up to date.
+          prepare-check = {
+            type = "app";
+            program = let
+              run = pkgs.writeShellApplication {
+                name = "anjuman-prepare-check";
+                runtimeInputs = server-packages;
+                text = ''
+                  cd server
+                  export DATABASE_URL="''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}"
+                  export SQLX_OFFLINE=false
+                  exec cargo sqlx prepare --check -- --all-targets "$@"
+                '';
+              };
+            in "${run}/bin/anjuman-prepare-check";
+            meta.description = "Verify server/.sqlx is current (online; no auto-migrate) — run from the repo root";
           };
 
           # `nix run .#client` — serve the React shell. Installs deps, rebuilds
@@ -298,6 +350,13 @@
           };
 
           settings.processes = {
+            # Fail fast if the port is already taken (see `db-port-preflight`).
+            # `migrate` waits for this, so a stray Postgres can never let the
+            # stack serve against the wrong database.
+            preflight = {
+              command = "${db-port-preflight}/bin/anjuman-db-port-preflight";
+            };
+
             # Bring the dev database up to date before the server starts. Run as
             # an explicit step (not inside `cargo run`) so the server never races
             # pending migrations, and so a broken migration fails fast and alone.
@@ -310,7 +369,10 @@
                   exec sqlx migrate run --source server/migrations
                 '';
               };
-              depends_on.pg.condition = "process_healthy";
+              depends_on = {
+                preflight.condition = "process_completed_successfully";
+                pg.condition = "process_healthy";
+              };
             };
 
             # Run the Axum backend. Postgres (above) is started by this group, so
