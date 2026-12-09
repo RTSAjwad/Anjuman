@@ -47,6 +47,7 @@ use anjuman_contracts::notes::{
 use anjuman_contracts::preferences::{UpdatePreferences, UserPreferences};
 use anjuman_contracts::reviews::{FlagResponse, ReviewResponse, SetFlag, SubmitReview};
 use anjuman_contracts::MessageResponse;
+use anjuman_contracts::import::{ImportDeckResponse, ImportNoteTypeResponse};
 use anjuman_contracts::study::{StudyAdvance, StudyAdvanceBody, StudyCard, StudyCounts};
 use anjuman_contracts::tags::{
     AddTags, FindReplaceTags, RemoveTags, RenameTag, Tag, TagNode, UnusedTagsResponse,
@@ -312,6 +313,11 @@ pub struct Model {
     /// (`NoteDetailRequested`) so the shell can prefill a Duplicate-Note dialog
     /// (note type id, fields, tags, deck).
     pub study_note: Option<NoteResponse>,
+    /// Result of the last successful Anki import (summary + feature report), or
+    /// `None` until one completes. Cleared on logout.
+    pub import_result: Option<ImportDeckResponse>,
+    /// A human-readable error from the last import attempt, if any.
+    pub import_error: Option<String>,
 }
 
 /// Authentication state.
@@ -344,6 +350,18 @@ pub enum Event {
     Logout,
     /// Fetch the signed-in user's decks (fired after a successful login/restore).
     DecksRequested,
+    /// Import an Anki `.apkg` package (teacher/admin). `bytes` is the raw package
+    /// body, read by the shell from the chosen file; `filename` is recorded as
+    /// provenance. On success the core refreshes the deck list.
+    ImportDeck {
+        filename: String,
+        bytes: Vec<u8>,
+    },
+    /// Completion of `ImportDeck` (core-local): carries the summary + report, or
+    /// an error. Never crosses the FFI boundary.
+    #[serde(skip)]
+    #[facet(skip)]
+    ImportDeckDone(#[facet(opaque)] crux_http::Result<crux_http::Response<ImportDeckResponse>>),
     /// Create a new deck (teacher/admin). `parent_id: None` = root deck.
     DeckCreate {
         title: String,
@@ -1313,6 +1331,11 @@ pub struct ViewModel {
     pub study_note: Option<NoteView>,
     /// A human-readable error from the last notes fetch/action, if any.
     pub notes_error: Option<String>,
+    /// Result of the last successful Anki import (summary + feature report), if
+    /// any. The shell renders this as the rich "what was imported" dialog.
+    pub import_result: Option<ImportDeckView>,
+    /// A human-readable error from the last import attempt, if any.
+    pub import_error: Option<String>,
 }
 
 /// The shell-facing view of the user's global capabilities (a Facet mirror of
@@ -3457,6 +3480,8 @@ impl crux_core::App for Anjuman {
                 model.notes_selected = None;
                 model.study_note = None;
                 model.pending_note_delete = None;
+                model.import_result = None;
+                model.import_error = None;
                 model.classes.clear();
                 model.selected_class = None;
                 model.class_error = None;
@@ -5835,6 +5860,42 @@ impl crux_core::App for Anjuman {
                 render::render()
             }
 
+            Event::ImportDeck { filename, bytes } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.import_error = None;
+                // Percent-encode the filename for the query string so spaces /
+                // reserved characters survive the round-trip.
+                let encoded: String =
+                    url::form_urlencoded::byte_serialize(filename.as_bytes()).collect();
+                Http::post(format!("{API_URL}/import?filename={encoded}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/octet-stream")
+                    .body_bytes(bytes)
+                    .expect_json()
+                    .build()
+                    .then_send(Event::ImportDeckDone)
+            }
+
+            Event::ImportDeckDone(Ok(mut response)) => {
+                model.import_error = None;
+                model.import_result =
+                    Some(response.take_body().expect("import has a body"));
+                // New decks/notes/cards now exist: refresh the deck list and the
+                // per-deck due counts so the imported decks appear (and badges
+                // are correct) immediately.
+                render::render()
+                    .and(Command::event(Event::DecksRequested))
+                    .and(Command::event(Event::DecksCountsRequested))
+            }
+
+            Event::ImportDeckDone(Err(e)) => {
+                model.import_error = Some(e.to_string());
+                render::render()
+            }
+
             Event::DeckDelete { deck_id, cascade } => {
                 let token = match &model.auth {
                     Auth::Authenticated { token, .. } => token.clone(),
@@ -6264,6 +6325,8 @@ impl crux_core::App for Anjuman {
                 notes_selected: model.notes_selected.as_ref().map(NoteView::from),
                 study_note: model.study_note.as_ref().map(NoteView::from),
                 notes_error: model.notes_error.clone(),
+                import_result: model.import_result.as_ref().map(ImportDeckView::from),
+                import_error: model.import_error.clone(),
             },
             Auth::Unauthenticated => ViewModel {
                 email: String::new(),
@@ -6338,7 +6401,126 @@ impl crux_core::App for Anjuman {
                 notes_selected: None,
                 study_note: None,
                 notes_error: None,
+                import_result: None,
+                import_error: None,
             },
+        }
+    }
+}
+
+/// The shell-facing result of an Anki `.apkg` import (a Facet mirror of the
+/// wire `ImportDeckResponse`): the row counts written plus the package feature
+/// report, for the rich "what was imported" dialog.
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ImportDeckView {
+    pub summary: ImportSummaryView,
+    pub report: ImportReportView,
+}
+
+/// Row counts written by an import run.
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ImportSummaryView {
+    pub note_types: i64,
+    pub decks: i64,
+    pub notes: i64,
+    pub cards: i64,
+    pub media: i64,
+    pub tags: i64,
+}
+
+/// One note type in the imported package.
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ImportNoteTypeView {
+    pub name: String,
+    pub kind: String,
+    pub field_count: i64,
+    pub template_count: i64,
+}
+
+/// Template tokens discovered across the package.
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ImportTokensView {
+    pub fields: Vec<String>,
+    pub special_fields: Vec<String>,
+    pub filters: Vec<String>,
+    pub conditionals: i64,
+    pub replacements: i64,
+}
+
+/// Inline media references found in note fields.
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ImportMediaRefsView {
+    pub images: i64,
+    pub sounds: i64,
+    pub latex: i64,
+    pub notes_with_images: i64,
+}
+
+/// The package's parsed feature report (what the `.apkg` contains).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct ImportReportView {
+    pub container: String,
+    pub notes: i64,
+    pub cards: i64,
+    pub revlog: i64,
+    pub decks: i64,
+    pub media_files: i64,
+    pub media_bytes: i64,
+    pub note_types: Vec<ImportNoteTypeView>,
+    pub tokens: ImportTokensView,
+    pub media_refs: ImportMediaRefsView,
+}
+
+impl From<&ImportDeckResponse> for ImportDeckView {
+    fn from(r: &ImportDeckResponse) -> Self {
+        ImportDeckView {
+            summary: ImportSummaryView {
+                note_types: r.summary.note_types,
+                decks: r.summary.decks,
+                notes: r.summary.notes,
+                cards: r.summary.cards,
+                media: r.summary.media,
+                tags: r.summary.tags,
+            },
+            report: ImportReportView {
+                container: r.report.container.clone(),
+                notes: r.report.notes,
+                cards: r.report.cards,
+                revlog: r.report.revlog,
+                decks: r.report.decks,
+                media_files: r.report.media_files,
+                media_bytes: r.report.media_bytes,
+                note_types: r
+                    .report
+                    .note_types
+                    .iter()
+                    .map(ImportNoteTypeView::from)
+                    .collect(),
+                tokens: ImportTokensView {
+                    fields: r.report.tokens.fields.clone(),
+                    special_fields: r.report.tokens.special_fields.clone(),
+                    filters: r.report.tokens.filters.clone(),
+                    conditionals: r.report.tokens.conditionals,
+                    replacements: r.report.tokens.replacements,
+                },
+                media_refs: ImportMediaRefsView {
+                    images: r.report.media_refs.images,
+                    sounds: r.report.media_refs.sounds,
+                    latex: r.report.media_refs.latex,
+                    notes_with_images: r.report.media_refs.notes_with_images,
+                },
+            },
+        }
+    }
+}
+
+impl From<&ImportNoteTypeResponse> for ImportNoteTypeView {
+    fn from(n: &ImportNoteTypeResponse) -> Self {
+        ImportNoteTypeView {
+            name: n.name.clone(),
+            kind: n.kind.clone(),
+            field_count: n.field_count,
+            template_count: n.template_count,
         }
     }
 }
@@ -8623,6 +8805,140 @@ mod tests {
             }
             other => panic!("expected one Http effect, got {other:?}"),
         }
+    }
+
+    /// A successful import DTO for `ImportDeckDone(Ok)` / view tests.
+    fn import_response() -> anjuman_contracts::import::ImportDeckResponse {
+        use anjuman_contracts::import::{
+            ImportDeckResponse, ImportMediaRefsResponse, ImportNoteTypeResponse,
+            ImportReportResponse, ImportSummaryResponse, ImportTokensResponse,
+        };
+        ImportDeckResponse {
+            summary: ImportSummaryResponse {
+                note_types: 2,
+                decks: 3,
+                notes: 2,
+                cards: 3,
+                media: 1,
+                tags: 3,
+            },
+            report: ImportReportResponse {
+                container: "collection.anki21".to_string(),
+                notes: 2,
+                cards: 3,
+                revlog: 0,
+                decks: 3,
+                media_files: 1,
+                media_bytes: 7,
+                note_types: vec![ImportNoteTypeResponse {
+                    name: "Basic".to_string(),
+                    kind: "standard".to_string(),
+                    field_count: 2,
+                    template_count: 1,
+                }],
+                tokens: ImportTokensResponse {
+                    fields: vec!["Front".to_string()],
+                    special_fields: vec!["FrontSide".to_string()],
+                    filters: vec!["cloze".to_string()],
+                    conditionals: 0,
+                    replacements: 0,
+                },
+                media_refs: ImportMediaRefsResponse {
+                    images: 1,
+                    sounds: 0,
+                    latex: 0,
+                    notes_with_images: 1,
+                },
+            },
+        }
+    }
+
+    /// `ImportDeck` POSTs the raw package to `/import?filename=...` as an
+    /// octet-stream body with the bearer token.
+    #[test]
+    fn import_deck_emits_post_with_raw_body() {
+        let mut model = authenticated_model();
+        let bytes = b"PK\x03\x04apkg".to_vec();
+        let effects = update(
+            Event::ImportDeck {
+                filename: "my deck.apkg".to_string(),
+                bytes: bytes.clone(),
+            },
+            &mut model,
+        );
+
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "POST");
+                let url = req.operation.url.as_str();
+                assert!(
+                    url.starts_with("http://127.0.0.1:3000/import?filename="),
+                    "url: {url}"
+                );
+                assert!(!url.contains(' '), "filename must be percent-encoded: {url}");
+                assert_eq!(req.operation.body, bytes, "raw package body");
+
+                let auth = req
+                    .operation
+                    .headers
+                    .iter()
+                    .find(|h| h.name.eq_ignore_ascii_case("authorization"))
+                    .expect("authorization header present");
+                assert_eq!(auth.value, "Bearer jwt-token");
+
+                let ct = req
+                    .operation
+                    .headers
+                    .iter()
+                    .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+                    .expect("content-type header present");
+                assert_eq!(ct.value, "application/octet-stream");
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `ImportDeckDone(Ok)` stores the result, refreshes the deck list + counts,
+    /// and the view mirrors the summary + report.
+    #[test]
+    fn import_deck_done_populates_result_and_refreshes() {
+        let mut model = authenticated_model();
+        let app = Anjuman::default();
+        let response = ResponseBuilder::ok().body(import_response()).build();
+        let mut command = app.update(Event::ImportDeckDone(Ok(response)), &mut model);
+
+        let stored = model.import_result.as_ref().expect("import result stored");
+        assert_eq!(stored.summary.notes, 2);
+        assert_eq!(stored.report.container, "collection.anki21");
+
+        let events: Vec<Event> = command.events().collect();
+        assert!(
+            events.iter().any(|e| matches!(e, Event::DecksRequested)),
+            "should re-fetch decks, got {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, Event::DecksCountsRequested)),
+            "should re-fetch deck counts, got {events:?}"
+        );
+
+        let view = Anjuman.view(&model);
+        let view_result = view.import_result.expect("view exposes import result");
+        assert_eq!(view_result.summary.cards, 3);
+        assert_eq!(view_result.report.note_types.len(), 1);
+        assert_eq!(view_result.report.note_types[0].kind, "standard");
+    }
+
+    /// `ImportDeckDone(Err)` surfaces the error on `import_error`.
+    #[test]
+    fn import_deck_done_error_surfaces() {
+        let mut model = authenticated_model();
+        let err = crux_http::testing::rejection::<ImportDeckResponse>(400, "bad package")
+            .unwrap_err();
+        let _ = update(Event::ImportDeckDone(Err(err)), &mut model);
+
+        assert!(model.import_error.is_some());
+        assert!(model.import_result.is_none());
+        assert!(Anjuman.view(&model).import_error.is_some());
     }
 
     /// `ClearUnusedTagsDone(Ok)` re-fetches the distinct tag namespace.

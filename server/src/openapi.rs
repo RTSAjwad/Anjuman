@@ -40,6 +40,10 @@ use anjuman_contracts::decks::{
     DeckDetailResponse, DeckResponse, ShareDeck, TransferOwner, UpdateDeck,
 };
 use anjuman_contracts::health::Health;
+use anjuman_contracts::import::{
+    ImportDeckResponse, ImportMediaRefsResponse, ImportNoteTypeResponse, ImportReportResponse,
+    ImportSummaryResponse, ImportTokensResponse,
+};
 use anjuman_contracts::note_types::{
     CreateTemplate, NoteTypeResponse, ReorderTemplates, Template, UpdateNoteType, UpdateTemplate,
 };
@@ -86,6 +90,7 @@ impl Modify for SecurityAddon {
     paths(
         health,
         get_media,
+        import_deck,
         login,
         logout,
         search_users,
@@ -236,7 +241,13 @@ impl Modify for SecurityAddon {
             DeckCounts,
             CardBrowserResponse,
             UserPreferences,
-            UpdatePreferences
+            UpdatePreferences,
+            ImportDeckResponse,
+            ImportSummaryResponse,
+            ImportReportResponse,
+            ImportNoteTypeResponse,
+            ImportTokensResponse,
+            ImportMediaRefsResponse
         )
     )
 )]
@@ -275,6 +286,24 @@ fn health() {}
     )
 )]
 fn get_media() {}
+
+#[utoipa::path(
+    post,
+    path = "/import",
+    tag = "import",
+    operation_id = "importDeck",
+    security(("bearerAuth" = [])),
+    params(
+        ("filename" = Option<String>, Query, description = "Original .apkg filename (recorded as provenance)")
+    ),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    responses(
+        (status = 200, description = "Import summary + package feature report", body = ImportDeckResponse),
+        (status = 400, description = "Empty or unparseable package", body = MessageResponse),
+        (status = 403, description = "Students cannot import decks", body = MessageResponse)
+    )
+)]
+fn import_deck() {}
 
 #[utoipa::path(
     post,

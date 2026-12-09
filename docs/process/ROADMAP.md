@@ -3447,10 +3447,21 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
       host/storage/network; the import flow renders against simulated stats.
       → shell agent scope (Phase 8).
 
-#### US-12.8 — Shell import UI + card iframe (Phase 8)  `[ ]`
+#### US-12.8 — Shell import UI + card iframe (Phase 8)  `[~]`
 
-- [ ] Teacher “Import deck” upload dialog + progress/result report; card iframe
-      media display + night mode; consumes core `Event`s/views only.
+- [x] **Core import API**: `POST /import` (raw `.apkg` body, one synchronous
+      request, teacher/admin-gated, 512 MiB body cap) → `ImportDeckResponse`
+      (`contracts::import`): the written row counts **and** the package feature
+      report (container, note types + kinds, tokens, media refs). Decks are
+      created fresh in the caller's school, owned by the caller. Core surface:
+      `Event::ImportDeck { filename, bytes }` → `ImportDeckDone`, with
+      `ViewModel.import_result` (Facet `ImportDeckView`) + `import_error`; a
+      successful import refreshes decks + counts. Tests: `server/tests/
+      import_endpoint.rs`, `app::tests::import_*`.
+- [ ] **Shell** (Phase 8): regenerate bindings (`types:build`) to pick up
+      `eventImportDeck` / `ImportDeckView`, then the “Import deck” upload dialog
+      (read the file → emit `Event::ImportDeck`), render the rich result report;
+      card iframe media display + night mode. Consumes core `Event`s/views only.
 
 ### Definition of done (stage 12)
 

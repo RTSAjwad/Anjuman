@@ -2,6 +2,7 @@
 
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     routing::{delete, get, patch, post},
 };
 use tower_http::cors::{Any, CorsLayer};
@@ -11,8 +12,8 @@ use utoipa_swagger_ui::SwaggerUi;
 use crate::{
     handlers::{
         admin_users, analytics, card_browser, card_mod, classes, dashboard, deck_options_handler,
-        decks, health, login, logout, me, note_types_handler, notes, preferences, reviews, search_users,
-        stats, study, tags, users,
+        decks, health, import, login, logout, me, note_types_handler, notes, preferences, reviews,
+        search_users, stats, study, tags, users,
     },
     media,
     openapi::ApiDoc,
@@ -39,6 +40,11 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health::health))
         // Media (signed capability URLs; public — no bearer needed)
         .route("/media/{id}", get(media::get_media))
+        // Anki import (raw `.apkg` body; raised body limit for large decks)
+        .route(
+            "/import",
+            post(import::import_deck).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
+        )
         // Auth
         .route("/auth/login", post(login::login))
         .route("/auth/logout", post(logout::logout))

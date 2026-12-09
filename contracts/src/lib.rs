@@ -20,6 +20,7 @@ pub mod classes;
 pub mod deck_options;
 pub mod decks;
 pub mod health;
+pub mod import;
 pub mod note_types;
 pub mod notes;
 pub mod preferences;

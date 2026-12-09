@@ -3,7 +3,7 @@
 > **Status:** Phases 0–6 **done**; Phase 7 **core tests done** (parser/mapping,
 > renderer, sandbox, seed determinism; Playwright browser tests pending, shell).
 > Phase 4 **core runtime done** (shell iframe + browser tests pending). Phase 8
-> (shell UI) pending.
+> **core import API done** (`POST /import` + core events/views); shell UI pending.
 > **This is a reference plan, not a carve-out.** It is deliberately named outside
 > the ignored `docs/client/CARVEOUT_*.md` glob so it stays tracked.
 >
@@ -219,11 +219,17 @@ allowlist, timeouts, messaging) is specified in
 - Playwright: stats-with-simulated-data and the import flow (shell). ⏳ shell.
 
 ### Phase 8 — Shell UI (shell agent)
-- Teacher **“Import deck”** upload dialog + progress/result report (feature
-  summary from the dry-run report).
+- **Core prerequisite (done):** `POST /import` accepts a raw `.apkg` body in one
+  synchronous request and returns `ImportDeckResponse` (written counts + the
+  package feature report). Core events: `Event::ImportDeck { filename, bytes }`
+  → `ImportDeckDone`; `ViewModel.import_result` / `import_error`.
+- Teacher **“Import deck”** upload dialog: read the chosen file in the shell →
+  emit `Event::ImportDeck { filename, bytes }`, then render the returned report
+  (note types/kinds, tokens, media refs, counts) in a rich result dialog.
 - Card iframe: media display and **night-mode** for card content (phase 2 of dark
   mode — see [`CARVEOUT_CARD_NIGHT_MODE.md`](./CARVEOUT_CARD_NIGHT_MODE.md)).
-- Consumes core `Event`s/views only; any missing surface is filed as a carve-out.
+- Consumes core `Event`s/views only; regenerate bindings after the core surface
+  lands. Any missing surface is filed as a carve-out.
 
 ---
 

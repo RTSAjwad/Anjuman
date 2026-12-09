@@ -33,6 +33,7 @@ pub mod handlers {
     pub mod deck_options_handler;
     pub mod decks;
     pub mod health;
+    pub mod import;
     pub mod login;
     pub mod logout;
     pub mod me;
