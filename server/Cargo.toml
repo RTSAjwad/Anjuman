@@ -2,6 +2,9 @@
 name = "anjuman_server"
 version = "0.1.0"
 edition = "2024"
+# Unambiguous `cargo run` now that the crate has extra binaries (apkg, seed_sim).
+# Keeps `nix run .#server` / `nix run .#anjuman` working without a --bin flag.
+default-run = "anjuman_server"
 
 [dependencies]
 axum = "0.8"

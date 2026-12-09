@@ -3458,10 +3458,15 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
       `ViewModel.import_result` (Facet `ImportDeckView`) + `import_error`; a
       successful import refreshes decks + counts. Tests: `server/tests/
       import_endpoint.rs`, `app::tests::import_*`.
-- [ ] **Shell** (Phase 8): regenerate bindings (`types:build`) to pick up
-      `eventImportDeck` / `ImportDeckView`, then the “Import deck” upload dialog
-      (read the file → emit `Event::ImportDeck`), render the rich result report;
-      card iframe media display + night mode. Consumes core `Event`s/views only.
+- [x] **Shell import UI** (commit `1b848da`): gated on
+      `permissions.can_manage_decks`; reads the file → `eventImportDeck`,
+      renders the summary tiles + package report (container/revlog/media,
+      per-note-type kind/fields/templates, token chips), and surfaces
+      `import_error`. (Bindings regenerate maps the payload as `Seq<uint8>` →
+      `number[]`; the shell passes a `Uint8Array` with a documented cast.)
+- [ ] **Card iframe** (Phase 8): sandboxed render of card sides with media
+      display + Anki night mode, consuming the Phase 3/4/5 surfaces
+      (`sandbox::build_card_document`, signed media URLs).
 
 ### Definition of done (stage 12)
 
