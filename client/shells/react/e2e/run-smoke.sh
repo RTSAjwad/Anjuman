@@ -52,6 +52,15 @@ if [ "$ready" != 1 ]; then
   exit 1
 fi
 
+# Populate the per-caller stats data the smoke assertions need (school 1 / Alice).
+# Deterministic structure, but timestamps anchor to today, so the tests assert
+# shape/presence rather than exact totals.
+echo "Seeding smoke fixture (nix run .#seed-smoke -- --reset)"
+if ! ( cd ../../.. && nix run .#seed-smoke -- --reset ); then
+  echo "seed-smoke failed; aborting smoke run"
+  exit 1
+fi
+
 export CHROMIUM_PATH="${CHROMIUM_PATH:-/tmp/nix-chromium/bin/chromium}"
 echo "Running Playwright (CHROMIUM_PATH=$CHROMIUM_PATH)"
 nix develop ../../../.#client --command pnpm exec playwright test --reporter=list
