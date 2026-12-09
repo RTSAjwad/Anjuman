@@ -113,6 +113,8 @@ async fn reset_mutable_tables(db: &PgPool) {
             notes,
             note_tags,
             tags,
+            media,
+            import_batches,
             deck_classes,
             deck_collaborators,
             class_members,

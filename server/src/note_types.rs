@@ -8,6 +8,7 @@
 
 use serde::Serialize;
 use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 
 pub use anjuman_contracts::note_types::Template;
 
@@ -145,40 +146,155 @@ pub fn validate_fields(field_names: &[String], fields: &NoteFields) -> Result<()
     }
 }
 
-/// Render all cards for a note by applying each template to the fields.
-///
-/// Each rendered side is wrapped in a `.card` element (Anki's per-card wrapper,
-/// injected at render time — not part of the template text), with the card-type
-/// ordinal driving the class suffix: `.card` for the first template, `.card1`,
-/// `.card2`, … for later ones. See US-4.6.1.
-pub fn render_cards(templates: &[Template], fields: &NoteFields) -> Vec<RenderedCard> {
-    templates
-        .iter()
-        .map(|template| render_one_card(template, fields))
-        .collect()
+/// Extra context beyond the note fields: special fields, cloze ordinal, and a
+/// media map for URL rewriting. Build with [`RenderContext::default`] and fill
+/// the parts you have.
+#[derive(Default, Clone)]
+pub struct RenderContext<'a> {
+    pub tags: Vec<String>,
+    pub type_name: String,
+    /// Full deck path (`Parent::Child`).
+    pub deck_name: String,
+    pub card_name: String,
+    /// Flag label (`""` = unflagged).
+    pub card_flag: String,
+    /// 0-based cloze ordinal for a cloze card (`None` for standard cards).
+    pub cloze_ord: Option<usize>,
+    /// `original_name -> url` for media reference rewriting.
+    pub media: Option<&'a HashMap<String, String>>,
 }
 
-/// Render a single card given a note type and note fields.
+/// Render all templates with a fields-only context (no specials/media).
+pub fn render_cards(templates: &[Template], fields: &NoteFields) -> Vec<RenderedCard> {
+    render_cards_with_context(templates, fields, &RenderContext::default())
+}
+
+/// Render a single template with a fields-only context.
 pub fn render_card(
     templates: &[Template],
     template_id: i64,
     fields: &NoteFields,
 ) -> Option<RenderedCard> {
+    render_card_with_context(templates, template_id, fields, &RenderContext::default())
+}
+
+/// Render all templates with a full [`RenderContext`].
+pub fn render_cards_with_context(
+    templates: &[Template],
+    fields: &NoteFields,
+    ctx: &RenderContext,
+) -> Vec<RenderedCard> {
+    templates
+        .iter()
+        .map(|template| render_one_card(template, fields, ctx))
+        .collect()
+}
+
+/// Render a single template with a full [`RenderContext`].
+pub fn render_card_with_context(
+    templates: &[Template],
+    template_id: i64,
+    fields: &NoteFields,
+    ctx: &RenderContext,
+) -> Option<RenderedCard> {
     templates
         .iter()
         .find(|t| t.id == template_id)
-        .map(|template| render_one_card(template, fields))
+        .map(|template| render_one_card(template, fields, ctx))
+}
+
+/// True if a rendered card side is empty (Anki's blank-front rule): after
+/// stripping whitespace and empty `<br>`/`<div>` tags, nothing remains.
+pub fn rendered_is_empty(html: &str) -> bool {
+    field_is_empty(html)
+}
+
+/// Anki flag number → label (`""` when unflagged).
+#[must_use]
+pub fn flag_label(flag: i64) -> String {
+    match flag {
+        1 => "red",
+        2 => "orange",
+        3 => "green",
+        4 => "blue",
+        5 => "pink",
+        6 => "turquoise",
+        7 => "purple",
+        _ => "",
+    }
+    .to_string()
+}
+
+/// Collect media names referenced by a note's fields (`src="…"`, `src='…'`,
+/// `[sound:…]`).
+#[must_use]
+pub fn collect_media_names(fields: &NoteFields) -> Vec<String> {
+    let mut set: HashSet<String> = HashSet::new();
+    for value in fields.values() {
+        let Some(text) = value.as_str() else { continue };
+        for quote in ['"', '\''] {
+            let pat = format!("src={quote}");
+            let mut r = text;
+            while let Some(pos) = r.find(&pat) {
+                let after = &r[pos + pat.len()..];
+                let Some(end) = after.find(quote) else { break };
+                set.insert(after[..end].to_string());
+                r = &after[end + 1..];
+            }
+        }
+        let mut r = text;
+        while let Some(pos) = r.find("[sound:") {
+            let after = &r[pos + 7..];
+            let Some(end) = after.find(']') else { break };
+            set.insert(after[..end].to_string());
+            r = &after[end + 1..];
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Resolve the media names referenced by `fields` to `name -> /media/{id}` for
+/// the given school. Returns an empty map on any error (rendering still works,
+/// just without URL rewriting).
+pub async fn resolve_media_for_fields(
+    db: &PgPool,
+    school_id: i64,
+    fields: &NoteFields,
+) -> HashMap<String, String> {
+    let names = collect_media_names(fields);
+    if names.is_empty() {
+        return HashMap::new();
+    }
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT original_name, id FROM media \
+         WHERE school_id = $1 AND original_name = ANY($2::text[])",
+    )
+    .bind(school_id)
+    .bind(&names)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .map(|(name, id)| (name, format!("/media/{id}")))
+        .collect()
 }
 
 /// Render one template into a `RenderedCard`, wrapping each side in the `.card`
-/// element keyed by the template's ordinal.
-fn render_one_card(template: &Template, fields: &NoteFields) -> RenderedCard {
-    let front = wrap_card(&render_template(&template.front_pattern, fields), template.ord);
-    let back = wrap_card(&render_template(&template.back_pattern, fields), template.ord);
+/// element keyed by the template's ordinal. The back side gets the rendered
+/// front for `{{FrontSide}}`.
+fn render_one_card(template: &Template, fields: &NoteFields, ctx: &RenderContext) -> RenderedCard {
+    let front = render_side(&template.front_pattern, fields, ctx, Side::Front, None);
+    let back = render_side(
+        &template.back_pattern,
+        fields,
+        ctx,
+        Side::Back,
+        Some(front.as_str()),
+    );
     RenderedCard {
         template_id: template.id,
-        front,
-        back,
+        front: wrap_card(&front, template.ord),
+        back: wrap_card(&back, template.ord),
     }
 }
 
@@ -199,49 +315,354 @@ fn card_wrapper_class(ord: i64) -> String {
 
 /// Wrap a rendered card side (front/back) in Anki's per-card `.card` wrapper.
 fn wrap_card(body: &str, ord: i64) -> String {
-    // `body` is the renderer's *own* output (template-expanded field text), so
-    // building this as a string is safe; we never parse/rewrite the author's
-    // HTML — only surround it.
-    format!(
-        "<div class=\"{}\">{body}</div>",
-        card_wrapper_class(ord)
+    format!("<div class=\"{}\">{body}</div>", card_wrapper_class(ord))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Front,
+    Back,
+}
+
+#[derive(Debug, Clone)]
+enum Node {
+    Text(String),
+    Comment(String),
+    Replacement { key: String, filters: Vec<String> },
+    Conditional { key: String, negated: bool, children: Vec<Node> },
+}
+
+fn render_side(
+    template: &str,
+    fields: &NoteFields,
+    ctx: &RenderContext,
+    side: Side,
+    frontside: Option<&str>,
+) -> String {
+    let nodes = parse_template(template);
+    let mut out = String::with_capacity(template.len());
+    render_nodes(&nodes, fields, ctx, side, frontside, &mut out);
+    out
+}
+
+fn render_nodes(
+    nodes: &[Node],
+    fields: &NoteFields,
+    ctx: &RenderContext,
+    side: Side,
+    frontside: Option<&str>,
+    out: &mut String,
+) {
+    for node in nodes {
+        match node {
+            Node::Text(t) => out.push_str(t),
+            Node::Comment(c) => {
+                out.push_str("<!--");
+                out.push_str(c);
+                out.push_str("-->");
+            }
+            Node::Replacement { key, filters } => {
+                if key == "FrontSide" {
+                    if side == Side::Back {
+                        out.push_str(frontside.unwrap_or(""));
+                    }
+                    continue;
+                }
+                let raw = resolve_field(key, fields, ctx);
+                let text = apply_filters(&raw, filters, ctx, side);
+                out.push_str(&text);
+            }
+            Node::Conditional {
+                key,
+                negated,
+                children,
+            } => {
+                if conditional_is_set(key, fields, ctx) != *negated {
+                    render_nodes(children, fields, ctx, side, frontside, out);
+                }
+            }
+        }
+    }
+}
+
+fn is_special_key(key: &str) -> bool {
+    matches!(
+        key,
+        "FrontSide" | "Tags" | "Type" | "Deck" | "Subdeck" | "Card" | "CardFlag"
     )
 }
 
-/// Replace `{{FieldName}}` placeholders in a template string.
-fn render_template(template: &str, fields: &NoteFields) -> String {
-    let mut result = String::with_capacity(template.len());
-    let mut chars = template.chars().peekable();
+fn resolve_field(key: &str, fields: &NoteFields, ctx: &RenderContext) -> String {
+    match key {
+        "Tags" => ctx.tags.join(" "),
+        "Type" => ctx.type_name.clone(),
+        "Deck" => ctx.deck_name.clone(),
+        "Subdeck" => ctx
+            .deck_name
+            .rsplit("::")
+            .next()
+            .unwrap_or("")
+            .to_string(),
+        "Card" => ctx.card_name.clone(),
+        "CardFlag" => ctx.card_flag.clone(),
+        _ => fields
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+    }
+}
 
-    while let Some(ch) = chars.next() {
-        if ch == '{' && chars.peek() == Some(&'{') {
-            chars.next();
-            let mut placeholder = String::new();
-            loop {
-                match chars.next() {
-                    Some('}') if chars.peek() == Some(&'}') => {
-                        chars.next();
-                        break;
-                    }
-                    Some(c) => placeholder.push(c),
-                    None => {
-                        result.push_str("{{");
-                        result.push_str(&placeholder);
-                        break;
-                    }
+fn apply_filters(raw: &str, filters: &[String], ctx: &RenderContext, side: Side) -> String {
+    // Media references (`<img src>` / `[sound:]`) are rewritten from the raw
+    // field HTML before any escaping filter runs.
+    let mut text = rewrite_media(raw, ctx.media);
+    for filter in filters {
+        text = match filter.as_str() {
+            "text" => html_escape(&text),
+            "cloze" => cloze_expand(&text, ctx.cloze_ord, side),
+            "furigana" => furigana(&text),
+            // `type:`/`kana:`/`kanji:` and unknown (add-on) filters are no-ops.
+            _ => text,
+        };
+    }
+    text
+}
+
+fn conditional_is_set(key: &str, fields: &NoteFields, ctx: &RenderContext) -> bool {
+    if let Some(n) = cloze_key_number(key) {
+        return cloze_ordinals(fields).contains(&n);
+    }
+    if !is_special_key(key) && !fields.contains_key(key) {
+        return false;
+    }
+    !field_is_empty(&resolve_field(key, fields, ctx))
+}
+
+fn cloze_key_number(key: &str) -> Option<usize> {
+    key.strip_prefix('c')
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<usize>().ok())
+}
+
+fn cloze_ordinals(fields: &NoteFields) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    for value in fields.values() {
+        let Some(text) = value.as_str() else { continue };
+        let mut rest = text;
+        while let Some(start) = rest.find("{{c") {
+            let after = &rest[start + 3..];
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() && after[digits.len()..].starts_with("::") {
+                if let Ok(n) = digits.parse::<usize>() {
+                    out.insert(n);
                 }
             }
-            let value = fields
-                .get(placeholder.trim())
-                .and_then(|v| v.as_str())
-                .unwrap_or(&placeholder);
-            result.push_str(value);
-        } else {
-            result.push(ch);
+            rest = &rest[start + 3..];
         }
     }
+    out
+}
 
-    result
+/// A field is empty iff it contains only whitespace and/or empty `<br>` / `<div>`
+/// tags (Anki's `field_is_empty`).
+fn field_is_empty(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return true;
+        }
+        match strip_empty_tag(rest) {
+            Some(after) => rest = after,
+            None => return false,
+        }
+    }
+}
+
+fn strip_empty_tag(rest: &str) -> Option<&str> {
+    let mut r = rest.strip_prefix('<')?;
+    r = r.strip_prefix('/').unwrap_or(r);
+    if let Some(x) = r.strip_prefix("br") {
+        r = x;
+    } else if let Some(x) = r.strip_prefix("div") {
+        r = x;
+    } else {
+        return None;
+    }
+    r = r.trim_start();
+    r = r.strip_prefix('/').unwrap_or(r);
+    r = r.trim_start();
+    r.strip_prefix('>')
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn rewrite_media(text: &str, media: Option<&HashMap<String, String>>) -> String {
+    let Some(map) = media else {
+        return text.to_string();
+    };
+    let mut out = text.to_string();
+    for (name, url) in map {
+        out = out.replace(&format!("src=\"{name}\""), &format!("src=\"{url}\""));
+        out = out.replace(&format!("src='{name}'"), &format!("src='{url}'"));
+        out = out.replace(
+            &format!("[sound:{name}]"),
+            &format!("<audio src=\"{url}\"></audio>"),
+        );
+    }
+    out
+}
+
+fn cloze_expand(text: &str, ord: Option<usize>, side: Side) -> String {
+    let active = ord.map(|o| o + 1);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{c") {
+        let after = &rest[start + 3..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            out.push_str(&rest[..start + 3]);
+            rest = &rest[start + 3..];
+            continue;
+        }
+        let after_num = &after[digits.len()..];
+        let Some(body_start) = after_num.strip_prefix("::") else {
+            out.push_str(&rest[..start + 3]);
+            rest = &rest[start + 3..];
+            continue;
+        };
+        let Some(end) = body_start.find("}}") else {
+            out.push_str(&rest[..start + 3]);
+            rest = &rest[start + 3..];
+            continue;
+        };
+        let body = &body_start[..end];
+        let n: usize = digits.parse().unwrap_or(0);
+        let (answer, hint) = match body.split_once("::") {
+            Some((a, h)) => (a, Some(h)),
+            None => (body, None),
+        };
+        out.push_str(&rest[..start]);
+        if Some(n) == active {
+            match side {
+                Side::Front => {
+                    out.push('[');
+                    out.push_str(hint.unwrap_or("..."));
+                    out.push(']');
+                }
+                Side::Back => {
+                    out.push_str("<span class=\"cloze\">");
+                    out.push_str(answer);
+                    out.push_str("</span>");
+                }
+            }
+        } else {
+            out.push_str(answer);
+        }
+        rest = &body_start[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Basic `kanji[reading]` → ruby. (Japanese helper; low priority.)
+fn furigana(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(']') else {
+            break;
+        };
+        let reading = &after[..close];
+        // Only treat as furigana when the previous char is non-space text.
+        if !reading.contains('[') {
+            out.push_str(&rest[..open]);
+            out.push_str("<ruby>");
+            out.push_str(&rest[..open]);
+            out.push_str("<rt>");
+            out.push_str(reading);
+            out.push_str("</rt></ruby>");
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Parse a template into an AST.
+fn parse_template(src: &str) -> Vec<Node> {
+    let (nodes, _consumed, _close) = parse_inner(src, None);
+    nodes
+}
+
+fn parse_inner(src: &str, expected_close: Option<&str>) -> (Vec<Node>, usize, Option<String>) {
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut i = 0;
+    while i < src.len() {
+        let here = &src[i..];
+        if let Some(after_open) = here.strip_prefix("<!--") {
+            if let Some(end) = after_open.find("-->") {
+                nodes.push(Node::Comment(after_open[..end].to_string()));
+                i += 4 + end + 3;
+                continue;
+            }
+        }
+        if let Some(after_open) = here.strip_prefix("{{") {
+            if let Some(end) = after_open.find("}}") {
+                let inner = after_open[..end].trim();
+                let after = i + 2 + end + 2;
+                if let Some(rest) = inner.strip_prefix('#').or_else(|| inner.strip_prefix('^')) {
+                    let negated = inner.starts_with('^');
+                    let key = rest.trim().to_string();
+                    let (children, consumed, _close) =
+                        parse_inner(&src[after..], Some(key.as_str()));
+                    nodes.push(Node::Conditional {
+                        key,
+                        negated,
+                        children,
+                    });
+                    i = after + consumed;
+                    continue;
+                }
+                if let Some(close_key) = inner.strip_prefix('/') {
+                    let close_key = close_key.trim();
+                    if expected_close.is_some_and(|e| e == close_key) {
+                        return (nodes, after, Some(close_key.to_string()));
+                    }
+                    i = after;
+                    continue;
+                }
+                let mut parts: Vec<&str> = inner.split(':').collect();
+                let key = parts.pop().unwrap_or("").trim().to_string();
+                let filters = parts
+                    .iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                nodes.push(Node::Replacement { key, filters });
+                i = after;
+                continue;
+            }
+        }
+        // Plain text: consume one character.
+        let ch = here.chars().next().unwrap();
+        let len = ch.len_utf8();
+        if let Some(Node::Text(t)) = nodes.last_mut() {
+            t.push(ch);
+        } else {
+            nodes.push(Node::Text(ch.to_string()));
+        }
+        i += len;
+    }
+    (nodes, i, None)
 }
 
 #[cfg(test)]
@@ -304,6 +725,160 @@ mod tests {
         assert_eq!(
             rendered.front,
             "<div class=\"card\"><div class='mine'>hola</div></div>"
+        );
+    }
+
+    // --- Phase 3 renderer semantics ----------------------------------------
+
+    fn fields_of(pairs: &[(&str, &str)]) -> NoteFields {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string())))
+            .collect()
+    }
+
+    #[test]
+    fn conditionals_and_negation() {
+        let f = fields_of(&[("Front", "x"), ("Back", "")]);
+        let ctx = RenderContext::default();
+        assert_eq!(
+            render_side("{{#Front}}Y{{/Front}}{{^Back}}N{{/Back}}", &f, &ctx, Side::Front, None),
+            "YN"
+        );
+        assert_eq!(
+            render_side("{{#Back}}Y{{/Back}}{{^Front}}N{{/Front}}", &f, &ctx, Side::Front, None),
+            ""
+        );
+    }
+
+    #[test]
+    fn field_is_empty_matches_anki() {
+        assert!(field_is_empty(""));
+        assert!(field_is_empty("  \n"));
+        assert!(field_is_empty(" <div> <br> </div>"));
+        assert!(field_is_empty("<br/>"));
+        assert!(!field_is_empty("<div>x</div>"));
+        assert!(!field_is_empty("hi"));
+    }
+
+    #[test]
+    fn special_fields_resolve() {
+        let f = fields_of(&[("Front", "x")]);
+        let ctx = RenderContext {
+            tags: vec!["a".to_string(), "b".to_string()],
+            type_name: "Basic".to_string(),
+            deck_name: "Parent::Child".to_string(),
+            card_name: "Card 1".to_string(),
+            ..RenderContext::default()
+        };
+        assert_eq!(
+            render_side(
+                "{{Tags}}|{{Type}}|{{Deck}}|{{Subdeck}}|{{Card}}",
+                &f,
+                &ctx,
+                Side::Front,
+                None
+            ),
+            "a b|Basic|Parent::Child|Child|Card 1"
+        );
+    }
+
+    #[test]
+    fn frontside_empty_on_front_rendered_on_back() {
+        let f = fields_of(&[("Front", "Q"), ("Back", "A")]);
+        let ctx = RenderContext::default();
+        let front = render_side("{{FrontSide}}{{Front}}", &f, &ctx, Side::Front, None);
+        assert_eq!(front, "Q");
+        let back = render_side("{{FrontSide}}<hr>{{Back}}", &f, &ctx, Side::Back, Some("Q"));
+        assert_eq!(back, "Q<hr>A");
+    }
+
+    #[test]
+    fn text_filter_escapes_html() {
+        let f = fields_of(&[("Front", "<b>x</b>")]);
+        let ctx = RenderContext::default();
+        assert_eq!(
+            render_side("{{text:Front}}", &f, &ctx, Side::Front, None),
+            "&lt;b&gt;x&lt;/b&gt;"
+        );
+    }
+
+    #[test]
+    fn cloze_expansion_front_and_back() {
+        let f = fields_of(&[("Text", "{{c1::alpha}} and {{c2::beta}}")]);
+        let ctx = RenderContext {
+            cloze_ord: Some(0),
+            ..RenderContext::default()
+        };
+        let front = render_side("{{cloze:Text}}", &f, &ctx, Side::Front, None);
+        assert_eq!(front, "[...] and beta");
+        let back = render_side("{{cloze:Text}}", &f, &ctx, Side::Back, None);
+        assert_eq!(back, "<span class=\"cloze\">alpha</span> and beta");
+        // A different ordinal reveals the other cloze on the front.
+        let ctx2 = RenderContext {
+            cloze_ord: Some(1),
+            ..RenderContext::default()
+        };
+        assert_eq!(
+            render_side("{{cloze:Text}}", &f, &ctx2, Side::Front, None),
+            "alpha and [...]"
+        );
+    }
+
+    #[test]
+    fn unknown_filter_with_known_chain_still_applies_known() {
+        // `edit:` is an add-on filter → dropped; `cloze` still applies.
+        let f = fields_of(&[("Text", "{{c1::alpha}}")]);
+        let ctx = RenderContext {
+            cloze_ord: Some(0),
+            ..RenderContext::default()
+        };
+        assert_eq!(
+            render_side("{{edit:cloze:Text}}", &f, &ctx, Side::Back, None),
+            "<span class=\"cloze\">alpha</span>"
+        );
+    }
+
+    #[test]
+    fn media_references_are_rewritten() {
+        let f = fields_of(&[(
+            "Front",
+            "<img src=\"a.png\"> and [sound:a.mp3]",
+        )]);
+        let mut media = HashMap::new();
+        media.insert("a.png".to_string(), "/media/1".to_string());
+        media.insert("a.mp3".to_string(), "/media/2".to_string());
+        let ctx = RenderContext {
+            media: Some(&media),
+            ..RenderContext::default()
+        };
+        assert_eq!(
+            render_side("{{Front}}", &f, &ctx, Side::Front, None),
+            "<img src=\"/media/1\"> and <audio src=\"/media/2\"></audio>"
+        );
+    }
+
+    #[test]
+    fn comments_are_preserved_and_not_parsed() {
+        let f = fields_of(&[("Front", "x")]);
+        let ctx = RenderContext::default();
+        assert_eq!(
+            render_side("a<!--{{Front}}-->b{{Front}}", &f, &ctx, Side::Front, None),
+            "a<!--{{Front}}-->bx"
+        );
+    }
+
+    #[test]
+    fn cloze_conditionals_follow_ordinals() {
+        let f = fields_of(&[("Text", "{{c1::a}}{{c3::b}}")]);
+        let ctx = RenderContext {
+            cloze_ord: Some(2),
+            ..RenderContext::default()
+        };
+        // c1 and c3 exist; c2 does not.
+        assert_eq!(
+            render_side("{{#c1}}1{{/c1}}{{#c2}}2{{/c2}}{{#c3}}3{{/c3}}", &f, &ctx, Side::Front, None),
+            "13"
         );
     }
 }

@@ -1032,6 +1032,7 @@ mod tests {
 /// intervals (in seconds) for each possible rating.
 async fn row_to_study_card(
     db: &sqlx::PgPool,
+    school_id: i64,
     c: CardRow,
     options: &crate::deck_options::DeckOptions,
 ) -> Result<StudyCard, StatusCode> {
@@ -1046,8 +1047,70 @@ async fn row_to_study_card(
         .map(|m| m.clone())
         .unwrap_or_default();
 
-    let rendered = note_types::render_card(&nt.templates, c.template_id, &fields)
-        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Cloze ordinal (per-card) + note-type kind: cloze cards render the active
+    // blank; standard cards ignore the ordinal.
+    let cloze_ord: i64 = sqlx::query_scalar("SELECT cloze_ord FROM cards WHERE id = $1")
+        .bind(c.id)
+        .fetch_one(db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let kind: String = sqlx::query_scalar("SELECT kind::text FROM note_types WHERE id = $1")
+        .bind(c.note_type_id)
+        .fetch_one(db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Full deck path for {{Deck}}/{{Subdeck}}.
+    let deck_name: String = sqlx::query_scalar(
+        "WITH RECURSIVE chain AS ( \
+             SELECT id, title, parent_id, 0 AS depth FROM decks \
+             WHERE id = (SELECT deck_id FROM cards WHERE id = $1) \
+             UNION ALL \
+             SELECT d.id, d.title, d.parent_id, ch.depth + 1 \
+             FROM decks d JOIN chain ch ON d.id = ch.parent_id \
+         ) \
+         SELECT COALESCE(string_agg(title, '::' ORDER BY depth DESC), '') FROM chain",
+    )
+    .bind(c.id)
+    .fetch_one(db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Note tags for {{Tags}}.
+    let tags: Vec<String> = sqlx::query_scalar(
+        "SELECT t.name FROM note_tags nt JOIN tags t ON t.id = nt.tag_id \
+         WHERE nt.note_id = $1 ORDER BY t.name",
+    )
+    .bind(c.note_id)
+    .fetch_all(db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let media = note_types::resolve_media_for_fields(db, school_id, &fields).await;
+    let card_name = nt
+        .templates
+        .iter()
+        .find(|t| t.id == c.template_id)
+        .map(|t| t.name.clone())
+        .unwrap_or_default();
+
+    let ctx = note_types::RenderContext {
+        tags,
+        type_name: nt.name.clone(),
+        deck_name,
+        card_name,
+        card_flag: note_types::flag_label(c.flag),
+        cloze_ord: if kind == "cloze" {
+            Some(cloze_ord.max(0) as usize)
+        } else {
+            None
+        },
+        media: Some(&media),
+    };
+
+    let rendered =
+        note_types::render_card_with_context(&nt.templates, c.template_id, &fields, &ctx)
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Predicted intervals (in seconds) for each rating, mirroring the exact
     // scheduling rules in `apply_review` so the pre-submission hints are
@@ -1349,7 +1412,7 @@ async fn deck_advance(
 
     let next_card = match next_card {
         Some(row) => Some(
-            row_to_study_card(db, row, &options)
+            row_to_study_card(db, claims.school_id, row, &options)
                 .await
                 .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?,
         ),

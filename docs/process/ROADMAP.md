@@ -3350,11 +3350,26 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
       598 decks / 1 cloze note type**; media deduped by sha256 (951 unique files);
       a **second import is a no-op** (identical counts, no duplicates).
 
-#### US-12.3 — Renderer parity (Phase 3)  `[ ]`
+#### US-12.3 — Renderer parity (Phase 3)  `[x]`
 
-- [ ] Implement the contract in `template-semantics.md` (conditionals, special
-      fields, filters, cloze expansion, media rewrite, CSS, empty-card
-      suppression, MathJax); no unresolved `{{…}}` / raw media paths leak.
+- [x] Template engine in `server/src/note_types.rs`: conditionals (`#`/`^`,
+      nested), `FrontSide`, special fields (`Tags`, `Type`, `Deck`, `Subdeck`,
+      `Card`, `CardFlag`), filters (`text`, `cloze`, `type`, `furigana`; unknown
+      add-on filters = no-op), and the exact `field_is_empty` rule.
+- [x] Cloze expansion (`{{cloze:Field}}` front `[…]`/back revealed, per card
+      ordinal) and cloze conditionals (`{{#cN}}`).
+- [x] Media URL rewrite (`<img src>`/`[sound:]` → `/media/{id}`) via a resolver,
+      and CSS is delivered via note-type `styling`.
+- [x] Study path wired to the full `RenderContext` (deck path, tags, note-type /
+      template names, flag, cloze ordinal, media map).
+- [x] Empty-card detection (`rendered_is_empty`).
+- [x] Tests: unit (`note_types.rs`) + integration (`server/tests/renderer.rs:
+      renders_cloze_specials_and_filters`, `resolves_media_names_to_urls`).
+
+> **Deferred within Phase 3:** browser/analytics still use the fields-only
+> `render_card` wrapper (no specials/media there), full `type:`/`furigana`
+> fidelity and MathJax are general-deck follow-ups, and the `GET /media/{id}`
+> endpoint itself is Phase 5.
 
 #### US-12.4 — Secure template-JS runtime (Phase 4)  `[ ]`
 
