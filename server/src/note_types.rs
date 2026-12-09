@@ -279,6 +279,25 @@ pub async fn resolve_media_for_fields(
         .collect()
 }
 
+/// Like [`resolve_media_for_fields`], but prefixes every signed URL with
+/// `origin` so the URLs are absolute. Used for the sandboxed card document (an
+/// `srcdoc` iframe resolves relative URLs against the *parent* origin, so media
+/// must be absolute to reach the server). Empty `origin` leaves them relative.
+pub async fn resolve_media_for_fields_with_origin(
+    db: &PgPool,
+    school_id: i64,
+    fields: &NoteFields,
+    origin: &str,
+) -> HashMap<String, String> {
+    let mut map = resolve_media_for_fields(db, school_id, fields).await;
+    if !origin.is_empty() {
+        for url in map.values_mut() {
+            *url = format!("{origin}{url}");
+        }
+    }
+    map
+}
+
 /// Render one template into a `RenderedCard`, wrapping each side in the `.card`
 /// element keyed by the template's ordinal. The back side gets the rendered
 /// front for `{{FrontSide}}`.

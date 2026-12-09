@@ -22,15 +22,16 @@ use std::collections::HashMap;
 
 use axum::{
     Json,
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
 };
 
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
+use serde::Deserialize;
 use std::str::FromStr;
 
-use anjuman_contracts::study::{StudyAdvance, StudyAdvanceBody, StudyCard, StudyCounts};
+use anjuman_contracts::study::{CardFrame, StudyAdvance, StudyAdvanceBody, StudyCard, StudyCounts};
 
 use crate::{
     auth::AuthUser,
@@ -1429,5 +1430,187 @@ async fn deck_advance(
         counts,
         deck_id: deck.id,
         deck_title: deck.title,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Sandboxed card frame (stage 12, Phase 8)
+// ---------------------------------------------------------------------------
+
+/// Query for `GET /cards/:id/frame`.
+#[derive(Debug, Deserialize)]
+pub struct CardFrameQuery {
+    /// `"front"` (default) or `"back"`.
+    pub side: Option<String>,
+    /// Emit Anki night-mode styling (`nightMode` on `<body>`).
+    pub night: Option<bool>,
+}
+
+/// Derive the public origin (`scheme://host`) from the request for absolute
+/// media URLs and the CSP `img-src`/`media-src`. Empty when `Host` is absent.
+fn request_origin(headers: &HeaderMap) -> String {
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if host.is_empty() {
+        return String::new();
+    }
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http");
+    format!("{scheme}://{host}")
+}
+
+/// Render one side of a card for the sandboxed frame (absolute media URLs are
+/// required: an `srcdoc` iframe resolves relative URLs against the parent
+/// origin). Returns `(rendered_side, styling)`.
+async fn render_card_side(
+    db: &sqlx::PgPool,
+    school_id: i64,
+    student_id: i64,
+    card_id: i64,
+    back: bool,
+    media_origin: &str,
+) -> Result<(String, String), (StatusCode, &'static str)> {
+    use serde_json::Value;
+
+    let row: Option<(i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT c.note_id, c.template_id, c.cloze_ord, n.note_type_id \
+         FROM cards c JOIN notes n ON n.id = c.note_id WHERE c.id = $1",
+    )
+    .bind(card_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    let (note_id, template_id, cloze_ord, note_type_id) =
+        row.ok_or((StatusCode::NOT_FOUND, "Card not found"))?;
+
+    let fields_json: sqlx::types::Json<Value> =
+        sqlx::query_scalar("SELECT fields_json FROM notes WHERE id = $1")
+            .bind(note_id)
+            .fetch_one(db)
+            .await
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    let fields: serde_json::Map<String, Value> = fields_json
+        .0
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+
+    let nt = note_types::get_note_type(db, note_type_id)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Note type not found"))?;
+    let kind: String = sqlx::query_scalar("SELECT kind::text FROM note_types WHERE id = $1")
+        .bind(note_type_id)
+        .fetch_one(db)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+        let flag: i64 = sqlx::query_scalar(
+        "SELECT flag FROM student_card_states WHERE student_id = $1 AND card_id = $2",
+    )
+    .bind(student_id)
+    .bind(card_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?
+    .unwrap_or(0);
+
+    // Full deck path for {{Deck}}/{{Subdeck}}.
+    let deck_name: String = sqlx::query_scalar(
+        "WITH RECURSIVE chain AS ( \
+             SELECT id, title, parent_id, 0 AS depth FROM decks \
+             WHERE id = (SELECT deck_id FROM cards WHERE id = $1) \
+             UNION ALL \
+             SELECT d.id, d.title, d.parent_id, ch.depth + 1 \
+             FROM decks d JOIN chain ch ON d.id = ch.parent_id \
+         ) \
+         SELECT COALESCE(string_agg(title, '::' ORDER BY depth DESC), '') FROM chain",
+    )
+    .bind(card_id)
+    .fetch_one(db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    let tags: Vec<String> = sqlx::query_scalar(
+        "SELECT t.name FROM note_tags nt JOIN tags t ON t.id = nt.tag_id \
+         WHERE nt.note_id = $1 ORDER BY t.name",
+    )
+    .bind(note_id)
+    .fetch_all(db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+
+    let media =
+        note_types::resolve_media_for_fields_with_origin(db, school_id, &fields, media_origin)
+            .await;
+    let card_name = nt
+        .templates
+        .iter()
+        .find(|t| t.id == template_id)
+        .map(|t| t.name.clone())
+        .unwrap_or_default();
+
+    let ctx = note_types::RenderContext {
+        tags,
+        type_name: nt.name.clone(),
+        deck_name,
+        card_name,
+        card_flag: note_types::flag_label(flag),
+        cloze_ord: if kind == "cloze" {
+            Some(cloze_ord.max(0) as usize)
+        } else {
+            None
+        },
+        media: Some(&media),
+    };
+
+    let rendered = note_types::render_card_with_context(&nt.templates, template_id, &fields, &ctx)
+        .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "Card render failed"))?;
+
+    let side = if back { rendered.back } else { rendered.front };
+    Ok((side, nt.styling))
+}
+
+/// `GET /cards/:id/frame?side=front|back&night=true|false` — a self-contained,
+/// sandboxed HTML document for one card side (server-owned CSP + JS shim +
+/// absolute media URLs), plus the iframe `sandbox` attribute.
+pub async fn card_frame(
+    AuthUser(claims): AuthUser,
+    State(state): State<AppState>,
+    Path(card_id): Path<i64>,
+    Query(query): Query<CardFrameQuery>,
+    headers: HeaderMap,
+) -> Result<Json<CardFrame>, (StatusCode, &'static str)> {
+    // Caller must be able to *study* this card's deck (owner/collaborator/class).
+    let deck_id: i64 = sqlx::query_scalar("SELECT deck_id FROM cards WHERE id = $1")
+        .bind(card_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?
+        .ok_or((StatusCode::NOT_FOUND, "Card not found"))?;
+    crate::permissions::check_deck_studyable(&state.db, deck_id, claims.school_id, &claims).await?;
+
+    let media_origin = request_origin(&headers);
+    let back = matches!(query.side.as_deref(), Some("back"));
+    let (rendered, styling) = render_card_side(
+        &state.db,
+        claims.school_id,
+        claims.sub,
+        card_id,
+        back,
+        &media_origin,
+    )
+    .await?;
+
+    let opts = crate::sandbox::SandboxOptions {
+        media_origin,
+        night_mode: query.night.unwrap_or(false),
+    };
+
+    Ok(Json(CardFrame {
+        srcdoc: crate::sandbox::build_card_document(&rendered, &styling, &opts),
+        sandbox: crate::sandbox::iframe_sandbox_attr().to_string(),
     }))
 }

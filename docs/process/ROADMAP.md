@@ -3477,9 +3477,16 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
       per-note-type kind/fields/templates, token chips), and surfaces
       `import_error`. (Bindings regenerate maps the payload as `Seq<uint8>` →
       `number[]`; the shell passes a `Uint8Array` with a documented cast.)
-- [ ] **Card iframe** (Phase 8): sandboxed render of card sides with media
-      display + Anki night mode, consuming the Phase 3/4/5 surfaces
-      (`sandbox::build_card_document`, signed media URLs).
+- [x] **Core card-frame surface**: `GET /cards/{id}/frame?side=front|back&night=…`
+      returns `CardFrame { srcdoc, sandbox }` — a self-contained document with the
+      CSP first, the Anki-JS shim, absolute signed media URLs (derived from the
+      request origin), and the `nightMode` body class; study-access gated. Core:
+      `Event::StudyFrameRequested`/`StudyFrameDone` + `ViewModel.study_frame`
+      (`StudyFrameView`), cleared when the shown card changes. Tests:
+      `server/tests/card_frame.rs`, `app::tests::study_frame_*`.
+- [ ] **Shell iframe hosting**: render
+      `<iframe sandbox={view.study_frame.sandbox} srcdoc={view.study_frame.srcdoc}>`
+      and implement the `anki:*` / `pycmd` postMessage bridge + watchdog.
 
 ### Definition of done (stage 12)
 

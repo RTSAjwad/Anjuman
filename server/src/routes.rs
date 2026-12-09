@@ -77,6 +77,8 @@ pub fn router(state: AppState) -> Router {
         .route("/decks/{id}/study", post(study::deck_study_advance))
         // Card browser
         .route("/cards", get(card_browser::browse_cards))
+        // Sandboxed card frame (server-owned srcdoc; study-gated)
+        .route("/cards/{card_id}/frame", get(study::card_frame))
         // Reviews
         .route("/reviews", post(reviews::submit_review))
         .route("/cards/{card_id}/flag", patch(reviews::set_flag))

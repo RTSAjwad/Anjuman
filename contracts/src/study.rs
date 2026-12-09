@@ -82,3 +82,15 @@ pub struct StudyAdvanceBody {
     pub rating: i32,
     pub response_time_ms: Option<i64>,
 }
+
+/// Response for `GET /cards/{id}/frame`: a self-contained, sandboxed HTML
+/// document for one rendered card side (server-owned so the CSP, JS shim, and
+/// media-URL rewriting live in one place), plus the iframe `sandbox` attribute.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CardFrame {
+    /// The full HTML document to use as the iframe `srcdoc`.
+    pub srcdoc: String,
+    /// The `sandbox` attribute value to put on the iframe (e.g. `"allow-scripts"`).
+    pub sandbox: String,
+}

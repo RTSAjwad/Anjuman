@@ -1,0 +1,122 @@
+//! `GET /cards/{id}/frame` — the server-owned sandboxed card document
+//! (stage 12, Phase 8). Asserts the document shape, the sandbox attribute, the
+//! absolute media URLs + night mode, and study-access gating.
+
+mod common;
+
+use anjuman_contracts::study::CardFrame;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
+async fn get_frame(
+    app: &common::TestApp,
+    card_id: i64,
+    query: &str,
+    token: &str,
+) -> (StatusCode, Option<CardFrame>) {
+    let res = app
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/cards/{card_id}/frame?{query}"))
+                // Present a Host so the server builds absolute media URLs.
+                .header("host", "127.0.0.1:3000")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let frame = serde_json::from_slice(&bytes).ok();
+    (status, frame)
+}
+
+#[tokio::test]
+async fn card_frame_is_a_sandboxed_document_with_absolute_media() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+
+    let (student_id, token) = common::create_user(&app, common::UserRole::Student).await;
+    let card_id = common::seed_studiable_card(&app, student_id, "review", 0, 5, 0).await;
+
+    // Attach a media row + reference it from the note's Front field.
+    let note_id: i64 = sqlx::query_scalar("SELECT note_id FROM cards WHERE id = $1")
+        .bind(card_id)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    let media_id: i64 = sqlx::query_scalar(
+        "INSERT INTO media (school_id, original_name, mime, size, sha256, storage_path) \
+         VALUES (1, 'pic.png', 'image/png', 3, 'abc', '1/abc') RETURNING id",
+    )
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE notes SET fields_json = $1 WHERE id = $2")
+        .bind(sqlx::types::Json(
+            serde_json::json!({"Front": "<img src=\"pic.png\">Q", "Back": "A"}),
+        ))
+        .bind(note_id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+
+    // Front, light mode.
+    let (status, frame) = get_frame(&app, card_id, "side=front&night=false", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    let frame = frame.expect("CardFrame body");
+    assert_eq!(frame.sandbox, "allow-scripts");
+    assert!(!frame.sandbox.contains("allow-same-origin"));
+    assert!(frame.srcdoc.starts_with("<!doctype html>"));
+    assert!(
+        frame.srcdoc.contains("Content-Security-Policy"),
+        "srcdoc must carry the CSP"
+    );
+    assert!(frame.srcdoc.contains("window.pycmd"), "shim must be injected");
+    assert!(frame.srcdoc.contains("Q"), "rendered front field");
+    assert!(
+        frame
+            .srcdoc
+            .contains(&format!("http://127.0.0.1:3000/media/{media_id}")),
+        "media URLs must be absolute (srcdoc: {})",
+        frame.srcdoc
+    );
+    assert!(!frame.srcdoc.contains("nightMode"));
+
+    // Back, night mode.
+    let (status, frame) = get_frame(&app, card_id, "side=back&night=true", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    let frame = frame.expect("CardFrame body");
+    assert!(frame.srcdoc.contains("A"), "rendered back field");
+    assert!(
+        frame.srcdoc.contains("nightMode"),
+        "night=true must emit the nightMode class"
+    );
+
+    // Unknown side falls back to front (still 200).
+    let (status, _) = get_frame(&app, card_id, "side=bogus", &token).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn card_frame_requires_study_access() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+
+    let (owner_id, _owner_token) = common::create_user(&app, common::UserRole::Student).await;
+    let card_id = common::seed_studiable_card(&app, owner_id, "review", 0, 5, 0).await;
+
+    // A different student with no relationship to the deck cannot get the frame.
+    let (_other, other_token) = common::create_user(&app, common::UserRole::Student).await;
+    let (status, _) = get_frame(&app, card_id, "side=front", &other_token).await;
+    assert!(
+        status.is_client_error(),
+        "expected 4xx for a non-studyable deck, got {status}"
+    );
+}

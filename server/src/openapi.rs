@@ -53,7 +53,7 @@ use anjuman_contracts::reviews::{
     FlagResponse, ReviewResponse, ReviewedCardState, SetFlag, SubmitReview,
 };
 use anjuman_contracts::shared::MessageResponse;
-use anjuman_contracts::study::{StudyAdvance, StudyAdvanceBody, StudyCard, StudyCounts};
+use anjuman_contracts::study::{CardFrame, StudyAdvance, StudyAdvanceBody, StudyCard, StudyCounts};
 use anjuman_contracts::users::{CreateUser, SearchResult, UpdateUser, UserDetail};
 
 /// Security requirement name referenced by the path definitions.
@@ -124,6 +124,7 @@ impl Modify for SecurityAddon {
         remove_deck_from_class,
         deck_study,
         deck_study_advance,
+        card_frame,
         list_note_types,
         clone_note_type,
         get_note_type,
@@ -238,6 +239,7 @@ impl Modify for SecurityAddon {
             ReviewedCardState,
             StudyCard,
             StudyCounts,
+            CardFrame,
             DeckCounts,
             CardBrowserResponse,
             UserPreferences,
@@ -798,6 +800,25 @@ fn deck_study() {}
     )
 )]
 fn deck_study_advance() {}
+
+#[utoipa::path(
+    get,
+    path = "/cards/{card_id}/frame",
+    tag = "study",
+    operation_id = "cardFrame",
+    security(("bearerAuth" = [])),
+    params(
+        ("card_id" = i64, Path, description = "Card id"),
+        ("side" = Option<String>, Query, description = "front (default) or back"),
+        ("night" = Option<bool>, Query, description = "Emit Anki night-mode styling")
+    ),
+    responses(
+        (status = 200, description = "Self-contained sandboxed card document + sandbox attr", body = CardFrame),
+        (status = 403, description = "Deck is not accessible for study", body = MessageResponse),
+        (status = 404, description = "Card not found", body = MessageResponse)
+    )
+)]
+fn card_frame() {}
 
 // ---------------------------------------------------------------------------
 // Note types

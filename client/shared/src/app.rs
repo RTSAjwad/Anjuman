@@ -48,7 +48,7 @@ use anjuman_contracts::preferences::{UpdatePreferences, UserPreferences};
 use anjuman_contracts::reviews::{FlagResponse, ReviewResponse, SetFlag, SubmitReview};
 use anjuman_contracts::MessageResponse;
 use anjuman_contracts::import::{ImportDeckResponse, ImportNoteTypeResponse};
-use anjuman_contracts::study::{StudyAdvance, StudyAdvanceBody, StudyCard, StudyCounts};
+use anjuman_contracts::study::{CardFrame, StudyAdvance, StudyAdvanceBody, StudyCard, StudyCounts};
 use anjuman_contracts::tags::{
     AddTags, FindReplaceTags, RemoveTags, RenameTag, Tag, TagNode, UnusedTagsResponse,
 };
@@ -197,6 +197,11 @@ pub struct Model {
     pub counts: StudyCounts,
     /// A human-readable error from the last study request, if any.
     pub study_error: Option<String>,
+    /// The server-built sandboxed document for the current card side, once
+    /// requested (`StudyFrameRequested`). Cleared when the shown card changes.
+    pub study_frame: Option<CardFrame>,
+    /// A human-readable error from the last card-frame request, if any.
+    pub study_frame_error: Option<String>,
     /// The selected deck's scheduling preset (from `GET /deck-options/{id}`),
     /// once fetched.
     pub deck_options: Option<DeckOptions>,
@@ -438,6 +443,20 @@ pub enum Event {
     },
     /// Begin studying the selected deck: fetch the first due card (+ counts).
     StartStudy,
+    /// Request a server-built, sandboxed HTML document for one side of a card
+    /// (`GET /cards/{id}/frame`). `side` is `"front"` or `"back"`; `night`
+    /// selects Anki night-mode styling. The shell renders it as an `<iframe
+    /// sandbox={view.study_frame.sandbox} srcdoc={view.study_frame.srcdoc}>` and
+    /// hosts the `anki:*` / `pycmd` bridge.
+    StudyFrameRequested {
+        card_id: i64,
+        side: String,
+        night: bool,
+    },
+    /// Completion of [`Event::StudyFrameRequested`] (core-local).
+    #[serde(skip)]
+    #[facet(skip)]
+    StudyFrameDone(#[facet(opaque)] crux_http::Result<crux_http::Response<CardFrame>>),
     /// Fetch the selected deck's scheduling preset (its deck options), resolved
     /// via the deck's effective `options_id`.
     DeckOptionsRequested {
@@ -1226,6 +1245,11 @@ pub struct ViewModel {
     pub counts: StudyCountsView,
     /// A human-readable error from the last study request, if any.
     pub study_error: Option<String>,
+    /// The self-contained sandboxed document for the current card side, if
+    /// loaded. Feed `srcdoc` to an iframe with the `sandbox` attribute.
+    pub study_frame: Option<StudyFrameView>,
+    /// A human-readable error from the last card-frame request, if any.
+    pub study_frame_error: Option<String>,
     /// The selected deck's scheduling preset, once fetched (US-4.9).
     pub deck_options: Option<DeckOptionsView>,
     /// A human-readable error from the last deck-options fetch, if any.
@@ -1495,6 +1519,8 @@ fn clear_deck_selection(model: &mut Model) {
     model.current_card = None;
     model.counts = StudyCounts::default();
     model.study_error = None;
+    model.study_frame = None;
+    model.study_frame_error = None;
     model.deck_options = None;
     model.deck_options_error = None;
     model.card_action_error = None;
@@ -1744,6 +1770,24 @@ impl From<StudyCounts> for StudyCountsView {
             learning_count: c.learning_count,
             review_count: c.review_count,
             relearning_count: c.relearning_count,
+        }
+    }
+}
+
+/// A shell-facing sandboxed card document (a Facet mirror of the wire
+/// `CardFrame`). `srcdoc` is a complete HTML document; `sandbox` is the iframe
+/// `sandbox` attribute value (no `allow-same-origin`).
+#[derive(Serialize, Deserialize, Facet, Default, Clone, PartialEq, Eq, Debug)]
+pub struct StudyFrameView {
+    pub srcdoc: String,
+    pub sandbox: String,
+}
+
+impl From<&CardFrame> for StudyFrameView {
+    fn from(f: &CardFrame) -> Self {
+        StudyFrameView {
+            srcdoc: f.srcdoc.clone(),
+            sandbox: f.sandbox.clone(),
         }
     }
 }
@@ -3482,6 +3526,8 @@ impl crux_core::App for Anjuman {
                 model.pending_note_delete = None;
                 model.import_result = None;
                 model.import_error = None;
+                model.study_frame = None;
+                model.study_frame_error = None;
                 model.classes.clear();
                 model.selected_class = None;
                 model.class_error = None;
@@ -5189,6 +5235,9 @@ impl crux_core::App for Anjuman {
                 let advance = response.take_body().expect("study response has a body");
                 model.current_card = advance.next_card;
                 model.counts = advance.counts;
+                // The shown card changed: drop any previously loaded frame.
+                model.study_frame = None;
+                model.study_frame_error = None;
                 // Re-fetch authoritative per-deck counts (`GET /decks/counts`) so
                 // the *child* decks that contributed cards to this parent-deck
                 // session also update, not just the selected parent deck. The
@@ -5209,6 +5258,9 @@ impl crux_core::App for Anjuman {
                 let advance = response.take_body().expect("study response has a body");
                 model.current_card = advance.next_card;
                 model.counts = advance.counts;
+                // The shown card changed: drop any previously loaded frame.
+                model.study_frame = None;
+                model.study_frame_error = None;
                 // Same re-fetch as `StudyStarted` (see there): keep all deck
                 // badges authoritative, including child subdecks.
                 model.busy = false;
@@ -5219,6 +5271,38 @@ impl crux_core::App for Anjuman {
             Event::StudyAdvanced(Err(e)) => {
                 model.busy = false;
                 model.study_error = Some(e.to_string());
+                render::render()
+            }
+
+            Event::StudyFrameRequested {
+                card_id,
+                side,
+                night,
+            } => {
+                let token = match &model.auth {
+                    Auth::Authenticated { token, .. } => token.clone(),
+                    Auth::Unauthenticated => return render::render(),
+                };
+                model.study_frame_error = None;
+                // Constrain to the two known sides (no query injection).
+                let side = if side == "back" { "back" } else { "front" };
+                Http::get(format!(
+                    "{API_URL}/cards/{card_id}/frame?side={side}&night={night}"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .expect_json()
+                .build()
+                .then_send(Event::StudyFrameDone)
+            }
+
+            Event::StudyFrameDone(Ok(mut response)) => {
+                model.study_frame = Some(response.take_body().expect("frame has a body"));
+                model.study_frame_error = None;
+                render::render()
+            }
+
+            Event::StudyFrameDone(Err(e)) => {
+                model.study_frame_error = Some(e.to_string());
                 render::render()
             }
 
@@ -6263,6 +6347,8 @@ impl crux_core::App for Anjuman {
                 current_card,
                 counts,
                 study_error: model.study_error.clone(),
+                study_frame: model.study_frame.as_ref().map(StudyFrameView::from),
+                study_frame_error: model.study_frame_error.clone(),
                 deck_options: model.deck_options.as_ref().map(DeckOptionsView::from),
                 deck_options_error: model.deck_options_error.clone(),
                 presets: model.presets.iter().map(PresetSummary::from).collect(),
@@ -6348,6 +6434,8 @@ impl crux_core::App for Anjuman {
                 current_card: None,
                 counts: StudyCountsView::default(),
                 study_error: None,
+                study_frame: None,
+                study_frame_error: None,
                 deck_options: None,
                 deck_options_error: None,
                 presets: Vec::new(),
@@ -8241,6 +8329,106 @@ mod tests {
             events.iter().any(|e| matches!(e, Event::DecksCountsRequested)),
             "should re-fetch deck counts, got {events:?}"
         );
+    }
+
+    /// `StudyFrameRequested` GETs the server-built frame for the given side/night.
+    #[test]
+    fn study_frame_requested_emits_get() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::StudyFrameRequested {
+                card_id: 42,
+                side: "back".to_string(),
+                night: true,
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(req.operation.method.as_str(), "GET");
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/cards/42/frame?side=back&night=true"
+                );
+                let auth = req
+                    .operation
+                    .headers
+                    .iter()
+                    .find(|h| h.name.eq_ignore_ascii_case("authorization"))
+                    .expect("authorization header present");
+                assert_eq!(auth.value, "Bearer jwt-token");
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// An unknown side is coerced to `front` (no query injection).
+    #[test]
+    fn study_frame_requested_coerces_unknown_side() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::StudyFrameRequested {
+                card_id: 7,
+                side: "back&x=y".to_string(),
+                night: false,
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/cards/7/frame?side=front&night=false"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// `StudyFrameDone(Ok)` stores the frame and the view mirrors it.
+    #[test]
+    fn study_frame_done_populates_view() {
+        let mut model = authenticated_model();
+        let frame = CardFrame {
+            srcdoc: "<!doctype html><html></html>".to_string(),
+            sandbox: "allow-scripts".to_string(),
+        };
+        let app = Anjuman::default();
+        let response = ResponseBuilder::ok().body(frame).build();
+        let _ = app.update(Event::StudyFrameDone(Ok(response)), &mut model);
+
+        let view = Anjuman.view(&model);
+        let vf = view.study_frame.expect("view exposes study frame");
+        assert_eq!(vf.sandbox, "allow-scripts");
+        assert!(vf.srcdoc.starts_with("<!doctype html>"));
+    }
+
+    /// `StudyFrameDone(Err)` surfaces `study_frame_error`.
+    #[test]
+    fn study_frame_done_error_surfaces() {
+        let mut model = authenticated_model();
+        let err = crux_http::testing::rejection::<CardFrame>(403, "forbidden").unwrap_err();
+        let _ = update(Event::StudyFrameDone(Err(err)), &mut model);
+        assert!(model.study_frame_error.is_some());
+        assert!(Anjuman.view(&model).study_frame_error.is_some());
+    }
+
+    /// Advancing to the next card clears a previously loaded frame.
+    #[test]
+    fn study_advanced_clears_study_frame() {
+        let mut model = study_ready_model();
+        model.current_card = Some(study_card(42));
+        model.study_frame = Some(CardFrame {
+            srcdoc: "old".to_string(),
+            sandbox: "allow-scripts".to_string(),
+        });
+
+        let advance = study_advance(Some(study_card(43)));
+        let app = Anjuman::default();
+        let response = ResponseBuilder::ok().body(advance).build();
+        let _ = app.update(Event::StudyAdvanced(Ok(response)), &mut model);
+
+        assert!(model.study_frame.is_none(), "advancing must clear the frame");
     }
 
     /// A study start/advance with no selected deck still requests fresh deck
