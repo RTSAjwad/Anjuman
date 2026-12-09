@@ -14,6 +14,7 @@ pub mod auth;
 pub mod db;
 pub mod db_types;
 pub mod deck_options;
+pub mod media;
 pub mod note_types;
 pub mod openapi;
 pub mod permissions;

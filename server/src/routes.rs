@@ -14,6 +14,7 @@ use crate::{
         decks, health, login, logout, me, note_types_handler, notes, preferences, reviews, search_users,
         stats, study, tags, users,
     },
+    media,
     openapi::ApiDoc,
     state::AppState,
 };
@@ -36,6 +37,8 @@ pub fn router(state: AppState) -> Router {
         )
         // Public
         .route("/health", get(health::health))
+        // Media (signed capability URLs; public — no bearer needed)
+        .route("/media/{id}", get(media::get_media))
         // Auth
         .route("/auth/login", post(login::login))
         .route("/auth/logout", post(logout::logout))

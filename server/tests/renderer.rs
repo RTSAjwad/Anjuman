@@ -74,7 +74,12 @@ async fn resolves_media_names_to_urls() {
     let f = fields(&[("Front", "<img src=\"a.png\"> and [sound:a.mp3]")]);
     let map = note_types::resolve_media_for_fields(&app.db, 1, &f).await;
 
-    assert_eq!(map.get("a.png"), Some(&format!("/media/{id}")));
+    let url = map.get("a.png").expect("resolved a.png");
+    assert!(
+        url.starts_with(&format!("/media/{id}?exp=")),
+        "unexpected url: {url}"
+    );
+    assert!(url.contains("&sig="), "unexpected url: {url}");
     // A missing media name resolves to nothing.
     assert!(map.get("a.mp3").is_none());
 }

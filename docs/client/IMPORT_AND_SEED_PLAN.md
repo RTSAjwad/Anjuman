@@ -1,8 +1,7 @@
 # Anki import + one-year simulated school — implementation plan
 
-> **Status:** Phases 0–3 **done**; Phase 4 **core runtime done** (server-side
-> sandbox: CSP + JS shim + `pycmd` allowlist + document builder). The shell
-> iframe (Phase 8) and browser security tests (Phase 7) remain. Phase 5+ pending.
+> **Status:** Phases 0–3 **done**; Phase 4 **core runtime done** (shell iframe +
+> browser tests pending); Phase 5 (media serving) **done**. Phase 6+ pending.
 > **This is a reference plan, not a carve-out.** It is deliberately named outside
 > the ignored `docs/client/CARVEOUT_*.md` glob so it stays tracked.
 >

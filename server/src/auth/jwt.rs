@@ -176,7 +176,9 @@ pub async fn revoke_token(
 ///
 /// Falls back to a hard-coded dev secret if `JWT_SECRET` is not set.
 /// **Do not use the default secret in production** — it's easy to guess.
-fn jwt_secret() -> String {
+///
+/// Also used as the key for signed media capability URLs (see `crate::media`).
+pub(crate) fn jwt_secret() -> String {
     env::var("JWT_SECRET").unwrap_or_else(|_| "dev-secret-change-in-production".to_string())
 }
 

@@ -3388,10 +3388,25 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
       the parent/app-origin storage, cannot make network requests, and infinite
       loops are killed by the timeout.
 
-#### US-12.5 — Media serving (Phase 5)  `[ ]`
+#### US-12.5 — Media serving (Phase 5)  `[x]`
 
-- [ ] `GET /media/{id}`: authorize by deck access, `Content-Type`, caching
-      headers, byte-range; bytes from ignored `/data/media`.
+- [x] `GET /media/{id}?exp=…&sig=…`: **signed capability URLs** (HMAC-SHA256,
+      1h TTL) — necessary because `<img>`/`<audio>` can't carry the bearer token.
+      URLs are minted by the renderer (`resolve_media_for_fields`) only for media
+      in the caller's school, so the signature *is* the authorization.
+- [x] Correct `Content-Type` from the `media` row, `Accept-Ranges: bytes`,
+      immutable cache header (content-addressed by SHA-256), and **Range**
+      support (`206 Partial Content` + `Content-Range`).
+- [x] Bytes resolve from `ANJUMAN_MEDIA_DIR` (default `data/media`), the same dir
+      the importer writes to.
+- [x] Tests: unit (`media::tests`) + integration (`server/tests/media.rs`:
+      missing/tampered sig → 403; valid → 200 + bytes + content-type; range →
+      206; missing row → 404) and OpenAPI path registered.
+
+> **Security note:** authorization is enforced at URL issuance (dependency on
+> deck access), not per-request, since the iframe's `<img>` has no session
+> identity. This matches the sandbox model (`template-js-sandbox.md`); revisit if
+> media moves behind a signed-URL TTL that needs refreshing mid-session.
 
 #### US-12.6 — Simulation seed (Phase 6)  `[ ]`
 

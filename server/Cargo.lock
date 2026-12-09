@@ -71,6 +71,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "fsrs",
+ "hmac",
  "http-body-util",
  "jsonwebtoken",
  "password-hash",

@@ -85,6 +85,7 @@ impl Modify for SecurityAddon {
     modifiers(&SecurityAddon),
     paths(
         health,
+        get_media,
         login,
         logout,
         search_users,
@@ -255,6 +256,25 @@ pub struct ApiDoc;
     )
 )]
 fn health() {}
+
+#[utoipa::path(
+    get,
+    path = "/media/{id}",
+    tag = "media",
+    operation_id = "getMedia",
+    params(
+        ("id" = i64, Path, description = "Media id"),
+        ("exp" = i64, Query, description = "Expiry (unix seconds)"),
+        ("sig" = String, Query, description = "HMAC capability signature")
+    ),
+    responses(
+        (status = 200, description = "Media bytes"),
+        (status = 206, description = "Partial content (Range)"),
+        (status = 403, description = "Invalid or expired signature"),
+        (status = 404, description = "Media not found")
+    )
+)]
+fn get_media() {}
 
 #[utoipa::path(
     post,

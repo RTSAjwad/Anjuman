@@ -275,7 +275,7 @@ pub async fn resolve_media_for_fields(
     .await
     .unwrap_or_default();
     rows.into_iter()
-        .map(|(name, id)| (name, format!("/media/{id}")))
+        .map(|(name, id)| (name, crate::media::signed_url(id)))
         .collect()
 }
 
