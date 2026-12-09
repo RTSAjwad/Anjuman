@@ -3408,11 +3408,22 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
 > identity. This matches the sandbox model (`template-js-sandbox.md`); revisit if
 > media moves behind a signed-URL TTL that needs refreshing mid-session.
 
-#### US-12.6 — Simulation seed (Phase 6)  `[ ]`
+#### US-12.6 — Simulation seed (Phase 6)  `[x]`
 
-- [ ] `server/src/bin/seed_sim.rs` (1 admin, 2 teachers, 20 students, 2 classes;
-      10 new cards/student/day for 365 days via `fsrs`; deterministic);
-      `nix run .#seed`.
+- [x] `server/src/bin/seed_sim.rs` + `nix run .#seed`: creates a dedicated
+      **Simulation** school (1 admin, 2 teachers, N students, 2 classes), imports
+      the real deck (if `--deck` / the default gitignored deck is present) or
+      generates synthetic content, links the top-level deck(s) to both classes,
+      shares with Teacher 2, then simulates `--days` of `--cards-per-student`
+      new/day + due reviews driven by the `fsrs` crate.
+- [x] Deterministic (fixed RNG per student, sorted due order) and batched
+      (`QueryBuilder`, 5k rows/flush). Flags: `--reset`, `--days`, `--students`,
+      `--cards-per-student`, `--seed`, `--deck`.
+- [x] Idempotent: re-running without `--reset` on a seeded school skips
+      (prevents duplicate reviews); `--reset` clears the sim school first.
+- [x] Verified on a fresh scratch DB: two `--reset` runs with the same seed are
+      byte-identical in counts/sums (e.g. 4 students × 30 days → 1,935 reviews,
+      600 states, 88.8% retention), and a no-reset re-run is a no-op.
 
 #### US-12.7 — Tests (Phase 7)  `[ ]`
 

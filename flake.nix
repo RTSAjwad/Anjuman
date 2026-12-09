@@ -151,6 +151,24 @@
             meta.description = "Run the Anjuman Axum backend on 127.0.0.1:3000";
           };
 
+          # `nix run .#seed` — seed a simulated school + one year of study
+          # (stage 12 Phase 6). Runs against DATABASE_URL (default: the dev DB).
+          seed = {
+            type = "app";
+            program = let
+              run = pkgs.writeShellApplication {
+                name = "anjuman-seed";
+                runtimeInputs = server-packages;
+                text = ''
+                  export DATABASE_URL="''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}"
+                  export ANJUMAN_MEDIA_DIR="''${ANJUMAN_MEDIA_DIR:-data/media}"
+                  exec cargo run --manifest-path server/Cargo.toml --bin seed_sim "$@"
+                '';
+              };
+            in "${run}/bin/anjuman-seed";
+            meta.description = "Seed a simulated school + one year of study (pass --reset to rebuild)";
+          };
+
           # `nix run .#client` — serve the React shell. Installs deps, rebuilds
           # the generated WASM + TS bindings (they change whenever the core's
           # Event/ViewModel/Effect or a shell-facing `*View` changes), clears

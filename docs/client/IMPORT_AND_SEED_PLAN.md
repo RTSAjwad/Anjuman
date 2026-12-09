@@ -1,7 +1,7 @@
 # Anki import + one-year simulated school — implementation plan
 
-> **Status:** Phases 0–3 **done**; Phase 4 **core runtime done** (shell iframe +
-> browser tests pending); Phase 5 (media serving) **done**. Phase 6+ pending.
+> **Status:** Phases 0–5 **done**; Phase 6 (simulation seed) **done**. Phase 4
+> **core runtime done** (shell iframe + browser tests pending). Phases 7–8 pending.
 > **This is a reference plan, not a carve-out.** It is deliberately named outside
 > the ignored `docs/client/CARVEOUT_*.md` glob so it stays tracked.
 >
