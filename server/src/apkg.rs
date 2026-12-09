@@ -1,9 +1,9 @@
-//! Anki `.apkg` parser — stage 12, Phase 1.
+//! Anki `.apkg` parser — stage 12, Phases 1–2.
 //!
-//! Reads an Anki package (a zip containing an SQLite collection) and produces a
-//! **feature report without writing anything**: counts, note-type kinds,
-//! template tokens/filters, and media stats. Phase 2 maps the same parsed data
-//! into the database.
+//! [`read_package`] reads an Anki package (a zip containing an SQLite
+//! collection) into an in-memory [`Package`] without touching the database.
+//! [`parse_apkg`] / [`format_report`] are the Phase 1 dry-run feature report;
+//! [`crate::apkg_import`] maps a [`Package`] into Postgres (Phase 2).
 //!
 //! The sample target deck (`decks/!Spranki Clinical V1 12.9.25.apkg`) is
 //! gitignored; tests build tiny synthetic `.apkg` fixtures instead.
@@ -12,6 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::Path;
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 /// A note type's card-generation kind (Anki `model.type`: 0 = standard,
@@ -32,28 +33,99 @@ impl NoteTypeKind {
     }
 }
 
-/// One note type discovered in the package.
+/// One card template of a note type.
 #[derive(Debug, Clone)]
-pub struct NoteTypeInfo {
+pub struct Template {
+    pub ord: i64,
+    pub name: String,
+    pub qfmt: String,
+    pub afmt: String,
+}
+
+/// A parsed note type (Anki "model").
+#[derive(Debug, Clone)]
+pub struct Model {
     pub id: i64,
     pub name: String,
     pub kind: NoteTypeKind,
-    pub field_count: usize,
-    pub template_count: usize,
+    /// Field names in display/sort order.
+    pub field_names: Vec<String>,
+    /// Index of the sort field within `field_names`.
+    pub sort_field_index: usize,
+    /// The shared styling (CSS) block.
+    pub css: String,
+    pub templates: Vec<Template>,
+}
+
+impl Model {
+    #[must_use]
+    pub fn sort_field(&self) -> String {
+        self.field_names
+            .get(self.sort_field_index)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// A parsed deck (full `Parent::Child` name).
+#[derive(Debug, Clone)]
+pub struct Deck {
+    pub anki_id: i64,
+    pub full_name: String,
+    /// Anki deck-options preset id (ignored on import for now).
+    pub conf: Option<i64>,
+}
+
+/// One note from the package.
+#[derive(Debug, Clone)]
+pub struct Note {
+    pub anki_id: i64,
+    pub guid: String,
+    pub mid: i64,
+    /// Raw field values, in the note type's field order.
+    pub fields: Vec<String>,
+    pub tags: Vec<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// One card from the package.
+#[derive(Debug, Clone)]
+pub struct Card {
+    pub anki_id: i64,
+    pub nid: i64,
+    pub did: i64,
+    pub ord: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+/// One media file entry (bytes are streamed from the zip during import).
+#[derive(Debug, Clone)]
+pub struct MediaFile {
+    pub entry_name: String,
+    pub original_name: String,
+    pub size: u64,
+}
+
+/// All parsed contents of an `.apkg` (no database writes).
+#[derive(Debug, Clone)]
+pub struct Package {
+    pub container: String,
+    pub note_types: Vec<Model>,
+    pub decks: Vec<Deck>,
+    pub notes: Vec<Note>,
+    pub cards: Vec<Card>,
+    pub media: Vec<MediaFile>,
+    pub revlog_count: i64,
+    pub media_refs: MediaRefs,
 }
 
 /// Distinct template tokens seen across all note types.
 #[derive(Debug, Clone, Default)]
 pub struct TokenReport {
-    /// Referenced ordinary fields (`{{Field}}`, `{{#Field}}`, …).
     pub fields: BTreeSet<String>,
-    /// Referenced Anki special/pseudo fields (`FrontSide`, `Tags`, …).
     pub special_fields: BTreeSet<String>,
-    /// Filter names used (`{{cloze:…}}`, `{{type:…}}`, …).
     pub filters: BTreeSet<String>,
-    /// Number of `{{#Field}}` / `{{^Field}}` blocks.
     pub conditionals: usize,
-    /// Number of `{{…}}` replacements.
     pub replacements: usize,
 }
 
@@ -66,10 +138,19 @@ pub struct MediaRefs {
     pub latex: i64,
 }
 
+/// A note type summary for the report.
+#[derive(Debug, Clone)]
+pub struct NoteTypeInfo {
+    pub id: i64,
+    pub name: String,
+    pub kind: NoteTypeKind,
+    pub field_count: usize,
+    pub template_count: usize,
+}
+
 /// The parsed feature report (no data is imported).
 #[derive(Debug, Clone)]
 pub struct ApkgReport {
-    /// Which collection entry was used (`collection.anki21` or `….anki2`).
     pub container: String,
     pub notes: i64,
     pub cards: i64,
@@ -138,19 +219,21 @@ fn unique_temp_path(ext: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("anjuman_apkg_{}_{nanos}.{ext}", std::process::id()))
 }
 
-/// Parse an `.apkg` and return a feature report. Reads only; never writes.
-pub fn parse_apkg(path: &Path) -> Result<ApkgReport, ApkgError> {
+fn anki_timestamp(id: i64) -> DateTime<Utc> {
+    DateTime::<Utc>::from_timestamp_millis(id).unwrap_or_else(Utc::now)
+}
+
+/// Read an `.apkg` into an in-memory [`Package`]. Reads only; never writes.
+pub fn read_package(path: &Path) -> Result<Package, ApkgError> {
     let file = std::fs::File::open(path)?;
     let mut zip = zip::ZipArchive::new(file)?;
 
-    // Enumerate entry names up front.
     let mut names: Vec<String> = Vec::with_capacity(zip.len());
     for i in 0..zip.len() {
         if let Ok(entry) = zip.by_index(i) {
             names.push(entry.name().to_string());
         }
     }
-
     let has = |n: &str| names.iter().any(|x| x == n);
     let container = if has("collection.anki21") {
         "collection.anki21"
@@ -165,7 +248,6 @@ pub fn parse_apkg(path: &Path) -> Result<ApkgReport, ApkgError> {
     }
     .to_string();
 
-    // Extract the collection DB to a temp file, since rusqlite needs a path.
     let db_path = unique_temp_path("sqlite");
     {
         let mut entry = zip.by_name(&container)?;
@@ -173,24 +255,30 @@ pub fn parse_apkg(path: &Path) -> Result<ApkgReport, ApkgError> {
         std::io::copy(&mut entry, &mut out)?;
     }
 
-    let result = read_collection(&db_path, &container);
-
-    // Media manifest may be absent (no media) or JSON `{entry_name: original}`.
-    let media_map = read_media_manifest(&mut zip).unwrap_or_default();
-
+    let parsed = read_collection(&db_path);
     let _ = std::fs::remove_file(&db_path);
-    let mut report = result?;
+    let mut package = parsed?;
+    package.container = container;
 
-    report.media_files = media_map.len() as i64;
-    let mut media_bytes = 0u64;
-    for entry_name in media_map.keys() {
-        if let Ok(f) = zip.by_name(entry_name) {
-            media_bytes = media_bytes.saturating_add(f.size());
-        }
+    // Media manifest: JSON `{zip_entry_name: original_name}`.
+    let manifest = read_media_manifest(&mut zip).unwrap_or_default();
+    let mut media = Vec::with_capacity(manifest.len());
+    for (entry_name, original_name) in manifest {
+        let size = zip
+            .by_name(&entry_name)
+            .map(|f| f.size())
+            .unwrap_or_default();
+        media.push(MediaFile {
+            entry_name,
+            original_name,
+            size,
+        });
     }
-    report.media_bytes = media_bytes;
+    media.sort_by(|a, b| a.original_name.cmp(&b.original_name));
+    package.media = media;
+    package.media_refs = scan_media_refs(&package.notes);
 
-    Ok(report)
+    Ok(package)
 }
 
 fn read_media_manifest<R: Read + std::io::Seek>(
@@ -211,88 +299,193 @@ fn read_media_manifest<R: Read + std::io::Seek>(
     }
 }
 
-fn read_collection(db_path: &Path, container: &str) -> Result<ApkgReport, ApkgError> {
+fn read_collection(db_path: &Path) -> Result<Package, ApkgError> {
     let conn = rusqlite::Connection::open(db_path)?;
 
     let count = |table: &str| -> i64 {
         conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
             .unwrap_or(0)
     };
+    let revlog_count = count("revlog");
 
-    let notes = count("notes");
-    let cards = count("cards");
-    let revlog = count("revlog");
-
-    // `col.models` / `col.decks` are JSON text in the legacy schema.
     let (models_json, decks_json): (String, String) = conn
         .query_row("SELECT models, decks FROM col LIMIT 1", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .unwrap_or_default();
 
-    let decks_value: Value = serde_json::from_str(&decks_json).unwrap_or(Value::Null);
-    let decks = decks_value
-        .as_object()
-        .map(|m| m.len() as i64)
-        .unwrap_or(0);
+    let note_types = parse_models(&models_json);
+    let decks = parse_decks(&decks_json);
+    let notes = read_notes(&conn)?;
+    let cards = read_cards(&conn)?;
 
-    let mut note_types = Vec::new();
-    let mut tokens = TokenReport::default();
-
-    let models_value: Value = serde_json::from_str(&models_json).unwrap_or(Value::Null);
-    if let Some(models) = models_value.as_object() {
-        for model in models.values() {
-            let id = model.get("id").and_then(Value::as_i64).unwrap_or(0);
-            let name = model
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let kind = match model.get("type").and_then(Value::as_i64).unwrap_or(0) {
-                1 => NoteTypeKind::Cloze,
-                _ => NoteTypeKind::Standard,
-            };
-            let field_count = model
-                .get("flds")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            let templates = model.get("tmpls").and_then(Value::as_array);
-
-            if let Some(tmpls) = templates {
-                for t in tmpls {
-                    for key in ["qfmt", "afmt"] {
-                        if let Some(text) = t.get(key).and_then(Value::as_str) {
-                            scan_tokens(text, &mut tokens);
-                        }
-                    }
-                }
-            }
-
-            note_types.push(NoteTypeInfo {
-                id,
-                name,
-                kind,
-                field_count,
-                template_count: templates.map_or(0, Vec::len),
-            });
-        }
-    }
-    note_types.sort_by_key(|n| n.id);
-
-    let media_refs = scan_media_refs(&conn)?;
-
-    Ok(ApkgReport {
-        container: container.to_string(),
+    Ok(Package {
+        container: String::new(),
+        note_types,
+        decks,
         notes,
         cards,
-        revlog,
-        decks,
-        note_types,
-        tokens,
-        media_files: 0,
-        media_bytes: 0,
-        media_refs,
+        media: Vec::new(),
+        revlog_count,
+        media_refs: MediaRefs::default(),
     })
+}
+
+fn parse_models(models_json: &str) -> Vec<Model> {
+    let value: Value = serde_json::from_str(models_json).unwrap_or(Value::Null);
+    let Some(models) = value.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(models.len());
+    for model in models.values() {
+        let id = model.get("id").and_then(Value::as_i64).unwrap_or(0);
+        let name = model
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let kind = match model.get("type").and_then(Value::as_i64).unwrap_or(0) {
+            1 => NoteTypeKind::Cloze,
+            _ => NoteTypeKind::Standard,
+        };
+        let field_names: Vec<String> = model
+            .get("flds")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|f| f.get("name").and_then(Value::as_str).unwrap_or("").to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sort_field_index = model
+            .get("sortf")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .max(0) as usize;
+        let css = model
+            .get("css")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut templates: Vec<Template> = model
+            .get("tmpls")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .enumerate()
+                    .map(|(idx, t)| Template {
+                        ord: t.get("ord").and_then(Value::as_i64).unwrap_or(idx as i64),
+                        name: t.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                        qfmt: t.get("qfmt").and_then(Value::as_str).unwrap_or("").to_string(),
+                        afmt: t.get("afmt").and_then(Value::as_str).unwrap_or("").to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        templates.sort_by_key(|t| t.ord);
+
+        out.push(Model {
+            id,
+            name,
+            kind,
+            field_names,
+            sort_field_index,
+            css,
+            templates,
+        });
+    }
+    out.sort_by_key(|m| m.id);
+    out
+}
+
+fn parse_decks(decks_json: &str) -> Vec<Deck> {
+    let value: Value = serde_json::from_str(decks_json).unwrap_or(Value::Null);
+    let Some(decks) = value.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(decks.len());
+    for (key, deck) in decks {
+        let anki_id = deck
+            .get("id")
+            .and_then(Value::as_i64)
+            .or_else(|| key.parse().ok())
+            .unwrap_or(0);
+        let full_name = deck
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if full_name.is_empty() {
+            continue;
+        }
+        let conf = deck.get("conf").and_then(Value::as_i64);
+        out.push(Deck {
+            anki_id,
+            full_name,
+            conf,
+        });
+    }
+    out.sort_by(|a, b| a.full_name.cmp(&b.full_name));
+    out
+}
+
+fn read_notes(conn: &rusqlite::Connection) -> Result<Vec<Note>, ApkgError> {
+    let mut stmt = conn.prepare("SELECT id, guid, mid, flds, tags FROM notes")?;
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let anki_id: i64 = row.get(0).unwrap_or(0);
+        let guid: String = row.get(1).unwrap_or_default();
+        let mid: i64 = row.get(2).unwrap_or(0);
+        let flds: String = row.get(3).unwrap_or_default();
+        let tags: String = row.get(4).unwrap_or_default();
+        out.push(Note {
+            anki_id,
+            guid,
+            mid,
+            fields: flds.split('\u{1f}').map(str::to_string).collect(),
+            tags: tags.split_whitespace().map(str::to_string).collect(),
+            created_at: anki_timestamp(anki_id),
+        });
+    }
+    Ok(out)
+}
+
+fn read_cards(conn: &rusqlite::Connection) -> Result<Vec<Card>, ApkgError> {
+    // `did`/`odid`: use the current deck (odid is only set on filtered decks).
+    let mut stmt = conn.prepare("SELECT id, nid, did, ord FROM cards")?;
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let anki_id: i64 = row.get(0).unwrap_or(0);
+        out.push(Card {
+            anki_id,
+            nid: row.get(1).unwrap_or(0),
+            did: row.get(2).unwrap_or(0),
+            ord: row.get(3).unwrap_or(0),
+            created_at: anki_timestamp(anki_id),
+        });
+    }
+    Ok(out)
+}
+
+fn scan_media_refs(notes: &[Note]) -> MediaRefs {
+    let mut refs = MediaRefs::default();
+    for note in notes {
+        let mut images = 0i64;
+        for field in &note.fields {
+            let lower = field.to_ascii_lowercase();
+            images += lower.matches("<img").count() as i64;
+            refs.sounds += lower.matches("[sound:").count() as i64;
+            refs.latex +=
+                lower.matches("[latex]").count() as i64 + lower.matches("$$").count() as i64;
+        }
+        if images > 0 {
+            refs.notes_with_images += 1;
+        }
+        refs.images += images;
+    }
+    refs
 }
 
 fn is_special_field(key: &str) -> bool {
@@ -304,7 +497,6 @@ fn is_special_field(key: &str) -> bool {
         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))
 }
 
-/// Scan a template for `{{…}}` replacements, conditionals, and filters.
 fn scan_tokens(template: &str, out: &mut TokenReport) {
     let mut rest = template;
     while let Some(start) = rest.find("{{") {
@@ -314,12 +506,9 @@ fn scan_tokens(template: &str, out: &mut TokenReport) {
         };
         let inner = after[..end].trim();
         rest = &after[end + 2..];
-
         if inner.is_empty() {
             continue;
         }
-
-        // Conditionals: {{#Field}} / {{^Field}} (and their closers {{/Field}}).
         if let Some(key) = inner
             .strip_prefix('#')
             .or_else(|| inner.strip_prefix('^'))
@@ -332,8 +521,6 @@ fn scan_tokens(template: &str, out: &mut TokenReport) {
         if inner.starts_with('/') {
             continue;
         }
-
-        // Replacement with optional `filter:…:key` chain.
         let mut parts: Vec<&str> = inner.split(':').collect();
         let key = parts.pop().unwrap_or("").trim();
         for filter in &parts {
@@ -358,25 +545,45 @@ fn classify_key(key: &str, out: &mut TokenReport) {
     }
 }
 
-fn scan_media_refs(conn: &rusqlite::Connection) -> Result<MediaRefs, ApkgError> {
-    let mut refs = MediaRefs::default();
-    let mut stmt = match conn.prepare("SELECT flds FROM notes") {
-        Ok(s) => s,
-        Err(_) => return Ok(refs),
-    };
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let flds: String = row.get(0).unwrap_or_default();
-        let lower = flds.to_ascii_lowercase();
-        let images = lower.matches("<img").count() as i64;
-        if images > 0 {
-            refs.notes_with_images += 1;
+/// Build the Phase 1 feature report from a [`Package`].
+#[must_use]
+pub fn report(package: &Package) -> ApkgReport {
+    let mut tokens = TokenReport::default();
+    for model in &package.note_types {
+        for template in &model.templates {
+            scan_tokens(&template.qfmt, &mut tokens);
+            scan_tokens(&template.afmt, &mut tokens);
         }
-        refs.images += images;
-        refs.sounds += lower.matches("[sound:").count() as i64;
-        refs.latex += lower.matches("[latex]").count() as i64 + lower.matches("$$").count() as i64;
     }
-    Ok(refs)
+    let note_types = package
+        .note_types
+        .iter()
+        .map(|m| NoteTypeInfo {
+            id: m.id,
+            name: m.name.clone(),
+            kind: m.kind,
+            field_count: m.field_names.len(),
+            template_count: m.templates.len(),
+        })
+        .collect();
+    let media_bytes = package.media.iter().map(|m| m.size).sum();
+    ApkgReport {
+        container: package.container.clone(),
+        notes: package.notes.len() as i64,
+        cards: package.cards.len() as i64,
+        revlog: package.revlog_count,
+        decks: package.decks.len() as i64,
+        note_types,
+        tokens,
+        media_files: package.media.len() as i64,
+        media_bytes,
+        media_refs: package.media_refs.clone(),
+    }
+}
+
+/// Parse an `.apkg` and return a feature report. Reads only; never writes.
+pub fn parse_apkg(path: &Path) -> Result<ApkgReport, ApkgError> {
+    read_package(path).map(|p| report(&p))
 }
 
 /// Render a human-readable feature report.
@@ -461,18 +668,20 @@ mod tests {
             let conn = rusqlite::Connection::open(&db_path).unwrap();
             conn.execute_batch(
                 "CREATE TABLE col (id INTEGER PRIMARY KEY, models TEXT, decks TEXT);
-                 CREATE TABLE notes (id INTEGER PRIMARY KEY, guid TEXT, mid INTEGER, flds TEXT);
-                 CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER);
+                 CREATE TABLE notes (id INTEGER PRIMARY KEY, guid TEXT, mid INTEGER, flds TEXT, tags TEXT);
+                 CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER, ord INTEGER);
                  CREATE TABLE revlog (id INTEGER PRIMARY KEY, cid INTEGER);",
             )
             .unwrap();
             let models = r#"{
-                "10": {"id":10,"name":"Basic","type":0,
+                "10": {"id":10,"name":"Basic","type":0,"sortf":0,
                        "flds":[{"name":"Front"},{"name":"Back"}],
-                       "tmpls":[{"name":"Card 1","qfmt":"{{Front}}","afmt":"{{FrontSide}}<hr>{{Back}}"}]},
-                "11": {"id":11,"name":"Cloze","type":1,
+                       "css":".card {}",
+                       "tmpls":[{"ord":0,"name":"Card 1","qfmt":"{{Front}}","afmt":"{{FrontSide}}<hr>{{Back}}"}]},
+                "11": {"id":11,"name":"Cloze","type":1,"sortf":0,
                        "flds":[{"name":"Text"}],
-                       "tmpls":[{"name":"Cloze","qfmt":"{{cloze:Text}}","afmt":"{{cloze:Text}}"}]}
+                       "css":".card {}",
+                       "tmpls":[{"ord":0,"name":"Cloze","qfmt":"{{cloze:Text}}","afmt":"{{cloze:Text}}"}]}
             }"#;
             let decks = r#"{"1":{"id":1,"name":"Default"}}"#;
             conn.execute(
@@ -481,12 +690,15 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO notes (id, guid, mid, flds) VALUES (1, 'g1', 10, 'front\u{1f}back with <img src=\"a.png\">')",
+                "INSERT INTO notes (id, guid, mid, flds, tags) VALUES (1, 'g1', 10, 'front\u{1f}back with <img src=\"a.png\">', 'bio cells')",
                 [],
             )
             .unwrap();
-            conn.execute("INSERT INTO cards (id, nid, did) VALUES (1, 1, 1)", [])
-                .unwrap();
+            conn.execute(
+                "INSERT INTO cards (id, nid, did, ord) VALUES (1, 1, 1, 0)",
+                [],
+            )
+            .unwrap();
         }
         let db_bytes = std::fs::read(&db_path).unwrap();
 
@@ -535,6 +747,24 @@ mod tests {
         assert_eq!(report.media_refs.images, 1);
         assert_eq!(report.media_refs.notes_with_images, 1);
 
+        let _ = std::fs::remove_file(&apkg);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn reads_note_rows() {
+        let (apkg, db) = build_fixture();
+        let package = read_package(&apkg).expect("read");
+        assert_eq!(package.notes.len(), 1);
+        let note = &package.notes[0];
+        assert_eq!(note.guid, "g1");
+        assert_eq!(note.mid, 10);
+        assert_eq!(note.fields[0], "front");
+        assert_eq!(note.tags, vec!["bio".to_string(), "cells".to_string()]);
+        assert_eq!(package.cards.len(), 1);
+        assert_eq!(package.cards[0].ord, 0);
+        assert_eq!(package.decks[0].full_name, "Default");
+        assert_eq!(package.note_types.len(), 2);
         let _ = std::fs::remove_file(&apkg);
         let _ = std::fs::remove_file(&db);
     }

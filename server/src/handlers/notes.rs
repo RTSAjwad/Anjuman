@@ -82,7 +82,7 @@ async fn sync_card_rows(
     for template in &nt.templates {
         if random_order {
             sqlx::query!(
-                "INSERT INTO cards (note_id, deck_id, template_id, created_at, position) VALUES ($1, $2, $3, $4, floor(random() * 100000000)::bigint) ON CONFLICT (note_id, template_id) DO NOTHING",
+                "INSERT INTO cards (note_id, deck_id, template_id, created_at, position) VALUES ($1, $2, $3, $4, floor(random() * 100000000)::bigint) ON CONFLICT (note_id, template_id, cloze_ord) DO NOTHING",
                 note_id,
                 deck_id,
                 template.id,
@@ -93,7 +93,7 @@ async fn sync_card_rows(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         } else {
             sqlx::query!(
-                "INSERT INTO cards (note_id, deck_id, template_id, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (note_id, template_id) DO NOTHING",
+                "INSERT INTO cards (note_id, deck_id, template_id, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (note_id, template_id, cloze_ord) DO NOTHING",
                 note_id,
                 deck_id,
                 template.id,

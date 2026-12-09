@@ -1,7 +1,7 @@
 # Anki import + one-year simulated school — implementation plan
 
-> **Status:** Phase 0 (foundations/migrations/specs) and Phase 1 (`.apkg` parser
-> + `--dry-run` feature report) **done**; Phase 2+ pending.
+> **Status:** Phases 0 (foundations), 1 (`.apkg` parser + `--dry-run`) and 2
+> (map into the DB, idempotent by GUID) **done**; Phase 3+ pending.
 > **This is a reference plan, not a carve-out.** It is deliberately named outside
 > the ignored `docs/client/CARVEOUT_*.md` glob so it stays tracked.
 >

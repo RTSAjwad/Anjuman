@@ -39,6 +39,7 @@ fsrs = "6.6"
 # reader. `bundled` compiles SQLite from source so no system lib is required.
 zip = "3"
 rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
 
 anjuman_contracts = { path = "../contracts", features = ["openapi"] }
 utoipa = { version = "5", features = ["axum_extras", "chrono"] }

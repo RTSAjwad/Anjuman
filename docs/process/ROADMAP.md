@@ -3337,12 +3337,18 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
       2,130 notes with images — matching plan §2. *(Detection of the newer
       `collection.anki21b` container reports "unsupported" clearly.)*
 
-#### US-12.2 — Map into the DB (Phase 2)  `[ ]`
+#### US-12.2 — Map into the DB (Phase 2)  `[x]`
 
-- [ ] Note types (incl. `kind = cloze`), templates, deck tree, notes (+ `guid`,
+- [x] Note types (incl. `kind = cloze`), templates, deck tree, notes (+ `guid`,
       tags), cards, media; idempotent by `guid`; imported cards are **New**.
-- [ ] Importing the real deck yields exactly 6,697 / 8,545 / 953 / 598; a second
-      import is a no-op.
+      *(`server/src/apkg_import.rs::import_package`; CLI `apkg --import
+      --school <id> --owner <user-id> [--media-dir <dir>]`.)*
+- [x] Schema: `0032_cards_cloze_ord` adds `cards.cloze_ord` and widens the unique
+      index to `(note_id, template_id, cloze_ord)` — cloze cards share one
+      template but differ by the Anki cloze ordinal (standard cards use 0).
+- [x] Verified on the sample deck: **6,697 notes / 8,545 cards / 953 media /
+      598 decks / 1 cloze note type**; media deduped by sha256 (951 unique files);
+      a **second import is a no-op** (identical counts, no duplicates).
 
 #### US-12.3 — Renderer parity (Phase 3)  `[ ]`
 

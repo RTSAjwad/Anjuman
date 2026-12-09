@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod apkg;
+pub mod apkg_import;
 pub mod auth;
 pub mod db;
 pub mod db_types;
