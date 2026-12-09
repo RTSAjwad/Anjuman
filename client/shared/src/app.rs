@@ -202,6 +202,9 @@ pub struct Model {
     pub study_frame: Option<CardFrame>,
     /// A human-readable error from the last card-frame request, if any.
     pub study_frame_error: Option<String>,
+    /// The `(card_id, side, night)` of the most recent frame request, so a late
+    /// response for a since-superseded request can be dropped.
+    pub pending_frame: Option<(i64, String, bool)>,
     /// The selected deck's scheduling preset (from `GET /deck-options/{id}`),
     /// once fetched.
     pub deck_options: Option<DeckOptions>,
@@ -1521,6 +1524,7 @@ fn clear_deck_selection(model: &mut Model) {
     model.study_error = None;
     model.study_frame = None;
     model.study_frame_error = None;
+    model.pending_frame = None;
     model.deck_options = None;
     model.deck_options_error = None;
     model.card_action_error = None;
@@ -1781,6 +1785,12 @@ impl From<StudyCounts> for StudyCountsView {
 pub struct StudyFrameView {
     pub srcdoc: String,
     pub sandbox: String,
+    /// The card this frame is for (echoed from the request).
+    pub card_id: i64,
+    /// The side rendered: `"front"` or `"back"`.
+    pub side: String,
+    /// Whether night-mode styling was applied.
+    pub night: bool,
 }
 
 impl From<&CardFrame> for StudyFrameView {
@@ -1788,6 +1798,9 @@ impl From<&CardFrame> for StudyFrameView {
         StudyFrameView {
             srcdoc: f.srcdoc.clone(),
             sandbox: f.sandbox.clone(),
+            card_id: f.card_id,
+            side: f.side.clone(),
+            night: f.night,
         }
     }
 }
@@ -3528,6 +3541,7 @@ impl crux_core::App for Anjuman {
                 model.import_error = None;
                 model.study_frame = None;
                 model.study_frame_error = None;
+                model.pending_frame = None;
                 model.classes.clear();
                 model.selected_class = None;
                 model.class_error = None;
@@ -5238,6 +5252,7 @@ impl crux_core::App for Anjuman {
                 // The shown card changed: drop any previously loaded frame.
                 model.study_frame = None;
                 model.study_frame_error = None;
+                model.pending_frame = None;
                 // Re-fetch authoritative per-deck counts (`GET /decks/counts`) so
                 // the *child* decks that contributed cards to this parent-deck
                 // session also update, not just the selected parent deck. The
@@ -5261,6 +5276,7 @@ impl crux_core::App for Anjuman {
                 // The shown card changed: drop any previously loaded frame.
                 model.study_frame = None;
                 model.study_frame_error = None;
+                model.pending_frame = None;
                 // Same re-fetch as `StudyStarted` (see there): keep all deck
                 // badges authoritative, including child subdecks.
                 model.busy = false;
@@ -5286,6 +5302,7 @@ impl crux_core::App for Anjuman {
                 model.study_frame_error = None;
                 // Constrain to the two known sides (no query injection).
                 let side = if side == "back" { "back" } else { "front" };
+                model.pending_frame = Some((card_id, side.to_string(), night));
                 Http::get(format!(
                     "{API_URL}/cards/{card_id}/frame?side={side}&night={night}"
                 ))
@@ -5296,13 +5313,25 @@ impl crux_core::App for Anjuman {
             }
 
             Event::StudyFrameDone(Ok(mut response)) => {
-                model.study_frame = Some(response.take_body().expect("frame has a body"));
-                model.study_frame_error = None;
+                let frame = response.take_body().expect("frame has a body");
+                // Drop a late response for a since-superseded request (fast
+                // reveal / theme toggle): only accept the current key.
+                let current = model
+                    .pending_frame
+                    .as_ref()
+                    .map(|(c, s, n)| *c == frame.card_id && s == &frame.side && *n == frame.night)
+                    .unwrap_or(false);
+                if current {
+                    model.study_frame = Some(frame);
+                    model.study_frame_error = None;
+                }
                 render::render()
             }
 
             Event::StudyFrameDone(Err(e)) => {
-                model.study_frame_error = Some(e.to_string());
+                if model.pending_frame.is_some() {
+                    model.study_frame_error = Some(e.to_string());
+                }
                 render::render()
             }
 
@@ -8385,13 +8414,25 @@ mod tests {
         }
     }
 
-    /// `StudyFrameDone(Ok)` stores the frame and the view mirrors it.
+    /// `StudyFrameDone(Ok)` stores the frame (when it matches the pending
+    /// request) and the view mirrors it, including the identity key.
     #[test]
     fn study_frame_done_populates_view() {
         let mut model = authenticated_model();
+        let _ = update(
+            Event::StudyFrameRequested {
+                card_id: 42,
+                side: "back".to_string(),
+                night: true,
+            },
+            &mut model,
+        );
         let frame = CardFrame {
             srcdoc: "<!doctype html><html></html>".to_string(),
             sandbox: "allow-scripts".to_string(),
+            card_id: 42,
+            side: "back".to_string(),
+            night: true,
         };
         let app = Anjuman::default();
         let response = ResponseBuilder::ok().body(frame).build();
@@ -8401,12 +8442,54 @@ mod tests {
         let vf = view.study_frame.expect("view exposes study frame");
         assert_eq!(vf.sandbox, "allow-scripts");
         assert!(vf.srcdoc.starts_with("<!doctype html>"));
+        assert_eq!(vf.card_id, 42);
+        assert_eq!(vf.side, "back");
+        assert!(vf.night);
     }
 
-    /// `StudyFrameDone(Err)` surfaces `study_frame_error`.
+    /// A late response for a superseded request is dropped (identity key).
+    #[test]
+    fn study_frame_done_drops_stale_response() {
+        let mut model = authenticated_model();
+        // Pending request is (42, front, false)…
+        let _ = update(
+            Event::StudyFrameRequested {
+                card_id: 42,
+                side: "front".to_string(),
+                night: false,
+            },
+            &mut model,
+        );
+        // …but a response for (42, back, true) arrives (fast reveal/theme toggle).
+        let stale = CardFrame {
+            srcdoc: "<html>back</html>".to_string(),
+            sandbox: "allow-scripts".to_string(),
+            card_id: 42,
+            side: "back".to_string(),
+            night: true,
+        };
+        let app = Anjuman::default();
+        let response = ResponseBuilder::ok().body(stale).build();
+        let _ = app.update(Event::StudyFrameDone(Ok(response)), &mut model);
+
+        assert!(
+            model.study_frame.is_none(),
+            "a stale frame must not be shown"
+        );
+    }
+
+    /// `StudyFrameDone(Err)` surfaces `study_frame_error` while a request is pending.
     #[test]
     fn study_frame_done_error_surfaces() {
         let mut model = authenticated_model();
+        let _ = update(
+            Event::StudyFrameRequested {
+                card_id: 1,
+                side: "front".to_string(),
+                night: false,
+            },
+            &mut model,
+        );
         let err = crux_http::testing::rejection::<CardFrame>(403, "forbidden").unwrap_err();
         let _ = update(Event::StudyFrameDone(Err(err)), &mut model);
         assert!(model.study_frame_error.is_some());
@@ -8421,6 +8504,9 @@ mod tests {
         model.study_frame = Some(CardFrame {
             srcdoc: "old".to_string(),
             sandbox: "allow-scripts".to_string(),
+            card_id: 42,
+            side: "front".to_string(),
+            night: false,
         });
 
         let advance = study_advance(Some(study_card(43)));

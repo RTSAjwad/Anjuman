@@ -88,6 +88,14 @@ async fn card_frame_is_a_sandboxed_document_with_absolute_media() {
         frame.srcdoc
     );
     assert!(!frame.srcdoc.contains("nightMode"));
+    // Identity is echoed for stale-response rejection.
+    assert_eq!(frame.card_id, card_id);
+    assert_eq!(frame.side, "front");
+    assert!(!frame.night);
+    // The media map is injected for internal `pycmd("play:…")` playback.
+    assert!(frame.srcdoc.contains("window.__anjumanMedia"), "media map");
+    assert!(frame.srcdoc.contains("pic.png"));
+    assert!(frame.srcdoc.contains("new Audio(url)"), "shim play logic");
 
     // Back, night mode.
     let (status, frame) = get_frame(&app, card_id, "side=back&night=true", &token).await;
@@ -98,6 +106,9 @@ async fn card_frame_is_a_sandboxed_document_with_absolute_media() {
         frame.srcdoc.contains("nightMode"),
         "night=true must emit the nightMode class"
     );
+    assert_eq!(frame.card_id, card_id);
+    assert_eq!(frame.side, "back");
+    assert!(frame.night);
 
     // Unknown side falls back to front (still 200).
     let (status, _) = get_frame(&app, card_id, "side=bogus", &token).await;

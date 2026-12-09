@@ -94,7 +94,23 @@ pub fn shim_js() -> &'static str {
     try { parent.postMessage(msg, "*"); } catch (e) {}
   }
   window.pycmd = function (cmd) {
-    try { send("anki:pycmd", { cmd: String(cmd) }); } catch (e) {}
+    cmd = String(cmd);
+    // Resolve media playback internally from the injected map, so
+    // pycmd("play:<name>") works without a host round-trip.
+    try {
+      if (cmd.indexOf("play:") === 0) {
+        var name = cmd.slice(5);
+        var url = (window.__anjumanMedia || {})[name];
+        if (url) {
+          try {
+            var audio = new Audio(url);
+            var p = audio.play();
+            if (p && p.catch) { p.catch(function () {}); }
+          } catch (e) {}
+        }
+      }
+    } catch (e) {}
+    try { send("anki:pycmd", { cmd: cmd }); } catch (e) {}
   };
   window.anki = {
     qFade: function (el) {
@@ -138,6 +154,9 @@ pub struct SandboxOptions {
     /// Emit Anki's night-mode class on `<body>` (`nightMode`), for note-type CSS
     /// that scopes overrides under `.nightMode`.
     pub night_mode: bool,
+    /// `original_name -> absolute media URL`. Injected into the document so the
+    /// shim can resolve `pycmd("play:<name>")` internally.
+    pub media: std::collections::HashMap<String, String>,
 }
 
 /// Assemble a self-contained sandboxed card document for one rendered side.
@@ -151,6 +170,11 @@ pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOpt
     let csp = csp(&opts.media_origin);
     let body_class = if opts.night_mode { "nightMode" } else { "card" };
     let shim = shim_js();
+    // The media map is data; escape `<` so a crafted name cannot break out of
+    // the inline `<script>` (JSON escapes it as \u003c).
+    let media_json = serde_json::to_string(&opts.media)
+        .unwrap_or_else(|_| "{}".to_string())
+        .replace('<', "\\u003c");
     format!(
         "<!doctype html>\n\
 <html>\n\
@@ -161,6 +185,7 @@ pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOpt
 <style>\n{styling}\nhtml,body{{margin:0;padding:0;}}\nimg{{max-width:100%;}}\n</style>\n\
 </head>\n\
 <body class=\"{body_class}\">\n\
+<script>window.__anjumanMedia = {media_json};</script>\n\
 <script>{shim}</script>\n\
 {rendered_side}\n\
 </body>\n\
@@ -240,6 +265,7 @@ mod tests {
             &SandboxOptions {
                 media_origin: "https://media.example".to_string(),
                 night_mode: true,
+                media: Default::default(),
             },
         );
         assert!(doc.starts_with("<!doctype html>"));
@@ -260,5 +286,49 @@ mod tests {
         let shim_pos = doc.find("window.pycmd").expect("shim");
         let tmpl_pos = doc.find("pycmd('ans')").expect("template script");
         assert!(shim_pos < tmpl_pos, "shim must be defined before template scripts");
+    }
+
+    #[test]
+    fn document_injects_media_map_and_shim_plays_it() {
+        let mut media = std::collections::HashMap::new();
+        media.insert(
+            "beep.mp3".to_string(),
+            "https://m.example/media/7?exp=1&sig=ab".to_string(),
+        );
+        let doc = build_card_document(
+            "<div class=\"card\">x</div>",
+            "",
+            &SandboxOptions {
+                media_origin: "https://m.example".to_string(),
+                night_mode: false,
+                media,
+            },
+        );
+        // The map is injected before the shim, and the shim resolves play:.
+        assert!(doc.contains("window.__anjumanMedia"));
+        assert!(doc.contains("beep.mp3"));
+        assert!(doc.contains("https://m.example/media/7"));
+        assert!(doc.contains("new Audio(url)"));
+        let map_pos = doc.find("__anjumanMedia").expect("map");
+        let shim_pos = doc.find("window.pycmd").expect("shim");
+        assert!(map_pos < shim_pos, "media map must precede the shim");
+    }
+
+    #[test]
+    fn media_json_escapes_script_breakout() {
+        let mut media = std::collections::HashMap::new();
+        media.insert("bad</script>x".to_string(), "/media/1".to_string());
+        let doc = build_card_document(
+            "<div class=\"card\"></div>",
+            "",
+            &SandboxOptions {
+                media_origin: String::new(),
+                night_mode: false,
+                media,
+            },
+        );
+        // The literal `</script>` from the key must not appear (escaped as \u003c).
+        assert!(!doc.contains("bad</script>x"));
+        assert!(doc.contains("\\u003c"));
     }
 }

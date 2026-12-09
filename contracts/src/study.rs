@@ -93,4 +93,11 @@ pub struct CardFrame {
     pub srcdoc: String,
     /// The `sandbox` attribute value to put on the iframe (e.g. `"allow-scripts"`).
     pub sandbox: String,
+    /// The card this frame was built for (echoed so the caller can drop a stale
+    /// response after a fast side/theme switch).
+    pub card_id: i64,
+    /// The side this document renders: `"front"` or `"back"`.
+    pub side: String,
+    /// Whether night-mode styling was applied.
+    pub night: bool,
 }

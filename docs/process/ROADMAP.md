@@ -3478,12 +3478,15 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
       `import_error`. (Bindings regenerate maps the payload as `Seq<uint8>` →
       `number[]`; the shell passes a `Uint8Array` with a documented cast.)
 - [x] **Core card-frame surface**: `GET /cards/{id}/frame?side=front|back&night=…`
-      returns `CardFrame { srcdoc, sandbox }` — a self-contained document with the
-      CSP first, the Anki-JS shim, absolute signed media URLs (derived from the
-      request origin), and the `nightMode` body class; study-access gated. Core:
-      `Event::StudyFrameRequested`/`StudyFrameDone` + `ViewModel.study_frame`
-      (`StudyFrameView`), cleared when the shown card changes. Tests:
-      `server/tests/card_frame.rs`, `app::tests::study_frame_*`.
+      returns `CardFrame { srcdoc, sandbox, card_id, side, night }` — a
+      self-contained document with the CSP first, the Anki-JS shim, absolute
+      signed media URLs (origin from the request), and the `nightMode` body
+      class; the injected media map lets the shim resolve `pycmd("play:…")`
+      internally. Study-access gated. Core: `Event::StudyFrameRequested` /
+      `StudyFrameDone` + `ViewModel.study_frame` (`StudyFrameView`, incl. the
+      identity key); stale responses (superseded side/theme) are dropped, and the
+      frame clears when the card changes. Tests: `server/tests/card_frame.rs`,
+      `app::tests::study_frame_*`, `sandbox::tests`.
 - [ ] **Shell iframe hosting**: render
       `<iframe sandbox={view.study_frame.sandbox} srcdoc={view.study_frame.srcdoc}>`
       and implement the `anki:*` / `pycmd` postMessage bridge + watchdog.

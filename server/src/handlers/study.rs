@@ -1473,7 +1473,7 @@ async fn render_card_side(
     card_id: i64,
     back: bool,
     media_origin: &str,
-) -> Result<(String, String), (StatusCode, &'static str)> {
+) -> Result<(String, String, std::collections::HashMap<String, String>), (StatusCode, &'static str)> {
     use serde_json::Value;
 
     let row: Option<(i64, i64, i64, i64)> = sqlx::query_as(
@@ -1570,7 +1570,7 @@ async fn render_card_side(
         .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "Card render failed"))?;
 
     let side = if back { rendered.back } else { rendered.front };
-    Ok((side, nt.styling))
+    Ok((side, nt.styling, media))
 }
 
 /// `GET /cards/:id/frame?side=front|back&night=true|false` — a self-contained,
@@ -1594,7 +1594,9 @@ pub async fn card_frame(
 
     let media_origin = request_origin(&headers);
     let back = matches!(query.side.as_deref(), Some("back"));
-    let (rendered, styling) = render_card_side(
+    let side = if back { "back" } else { "front" };
+    let night = query.night.unwrap_or(false);
+    let (rendered, styling, media) = render_card_side(
         &state.db,
         claims.school_id,
         claims.sub,
@@ -1606,11 +1608,15 @@ pub async fn card_frame(
 
     let opts = crate::sandbox::SandboxOptions {
         media_origin,
-        night_mode: query.night.unwrap_or(false),
+        night_mode: night,
+        media,
     };
 
     Ok(Json(CardFrame {
         srcdoc: crate::sandbox::build_card_document(&rendered, &styling, &opts),
         sandbox: crate::sandbox::iframe_sandbox_attr().to_string(),
+        card_id,
+        side: side.to_string(),
+        night,
     }))
 }
