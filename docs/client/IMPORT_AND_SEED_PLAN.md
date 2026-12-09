@@ -1,7 +1,9 @@
 # Anki import + one-year simulated school — implementation plan
 
-> **Status:** Phases 0–5 **done**; Phase 6 (simulation seed) **done**. Phase 4
-> **core runtime done** (shell iframe + browser tests pending). Phases 7–8 pending.
+> **Status:** Phases 0–6 **done**; Phase 7 **core tests done** (parser/mapping,
+> renderer, sandbox, seed determinism; Playwright browser tests pending, shell).
+> Phase 4 **core runtime done** (shell iframe + browser tests pending). Phase 8
+> (shell UI) pending.
 > **This is a reference plan, not a carve-out.** It is deliberately named outside
 > the ignored `docs/client/CARVEOUT_*.md` glob so it stays tracked.
 >
@@ -207,11 +209,14 @@ allowlist, timeouts, messaging) is specified in
 - **Synthetic `.apkg` fixtures generated at test time** (never the 180 MB deck;
   `*.apkg` is gitignored — generate in-test or use a narrow negation for a tiny
   fixture only).
-- Parser + mapping golden tests (counts, guid idempotency).
-- Renderer golden tests (conditionals, cloze, filters, media rewrite).
-- Security tests from Phase 4.
-- Simulator invariants + determinism.
-- Playwright: stats-with-simulated-data and the import flow (shell).
+- Parser + mapping golden tests (counts, guid idempotency). ✅ core
+  (`server/tests/apkg_import.rs` + `apkg::tests`).
+- Renderer golden tests (conditionals, cloze, filters, media rewrite). ✅ core
+  (`note_types::tests`).
+- Security tests from Phase 4. ✅ core unit tests (`sandbox::tests`); ⏳ Playwright
+  in the shell.
+- Simulator invariants + determinism. ✅ verified on a scratch DB.
+- Playwright: stats-with-simulated-data and the import flow (shell). ⏳ shell.
 
 ### Phase 8 — Shell UI (shell agent)
 - Teacher **“Import deck”** upload dialog + progress/result report (feature

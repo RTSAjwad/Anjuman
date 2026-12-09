@@ -3425,10 +3425,27 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
       byte-identical in counts/sums (e.g. 4 students × 30 days → 1,935 reviews,
       600 states, 88.8% retention), and a no-reset re-run is a no-op.
 
-#### US-12.7 — Tests (Phase 7)  `[ ]`
+#### US-12.7 — Tests (Phase 7)  `[~]`
 
-- [ ] Synthetic `.apkg` fixtures; parser/mapping/renderer golden tests; Phase 4
-      security tests; simulator determinism; Playwright stats-with-sim-data.
+- [x] **Parser + mapping** (`server/src/apkg.rs` unit tests): counts, kind
+      detection, token classification; `server/tests/apkg_import.rs` builds a
+      synthetic `.apkg` at test time and asserts the mapping into the schema —
+      note types/templates/kind/sort field, the `Parent::Child` tree via
+      `parent_id`, cloze cards sharing one template with distinct `cloze_ord`,
+      tags/note_tags, and media (row + bytes on disk). Re-import is a content
+      **no-op** (idempotent by GUID/ordinal/media key) while `import_batches`
+      grows one provenance row per run.
+- [x] **Renderer golden tests** (`server/src/note_types.rs`): conditionals +
+      negation, `FrontSide`, special fields, empty detection, `text`/`cloze`/
+      unknown-filter chains, media rewrite, comments, cloze ordinals.
+- [x] **Security invariants** (`server/src/sandbox.rs` unit tests): `allow-scripts`
+      without `allow-same-origin`, CSP forbids network/eval, `pycmd` add-on-less
+      allowlist, shim exposes only the documented API, CSP precedes scripts.
+- [x] **Simulator determinism** verified on a scratch DB — two `--reset` runs with
+      the same seed are identical; no-reset re-run is a no-op (US-12.6).
+- [ ] **Browser security tests** (Playwright, shell): template JS cannot reach the
+      host/storage/network; the import flow renders against simulated stats.
+      → shell agent scope (Phase 8).
 
 #### US-12.8 — Shell import UI + card iframe (Phase 8)  `[ ]`
 
