@@ -153,7 +153,7 @@ pub async fn dashboard(
 
         let retention = {
             let sql = format!(
-                "SELECT COUNT(*) as total_reviews, SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END) as good_reviews FROM reviews r JOIN class_members cm ON cm.user_id = r.student_id WHERE cm.class_id IN ({})",
+                "SELECT COUNT(*) as total_reviews, COALESCE(SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END), 0) as good_reviews FROM reviews r JOIN class_members cm ON cm.user_id = r.student_id WHERE cm.class_id IN ({})",
                 in_clause
             );
             let mut q = sqlx::query_as::<_, RetentionRow>(&sql);
@@ -189,7 +189,7 @@ pub async fn dashboard(
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
 
         let retention_row = sqlx::query_as::<_, RetentionRow>(
-            "SELECT COUNT(*) as total_reviews, SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END) as good_reviews FROM reviews r JOIN class_members cm ON cm.user_id = r.student_id WHERE cm.class_id = $1"
+            "SELECT COUNT(*) as total_reviews, COALESCE(SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END), 0) as good_reviews FROM reviews r JOIN class_members cm ON cm.user_id = r.student_id WHERE cm.class_id = $1"
         ).bind(class.class_id).fetch_one(&state.db).await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
 
