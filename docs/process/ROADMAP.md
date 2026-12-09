@@ -3325,12 +3325,17 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
 - [x] Migrations apply cleanly on a fresh DB **and** the existing dev DB;
       `cargo build` + `cargo test` green with no new warnings.
 
-#### US-12.1 — `.apkg` parser + `--dry-run` (Phase 1)  `[ ]`
+#### US-12.1 — `.apkg` parser + `--dry-run` (Phase 1)  `[x]`
 
-- [ ] `zip` → `collection.anki21` (fall back to `collection.anki2`) → SQLite via
+- [x] `zip` → `collection.anki21` (fall back to `collection.anki2`) → SQLite via
       `rusqlite`; read `col`, `notes`, `cards`, `revlog`, media manifest.
-- [ ] `--dry-run` feature report (counts, note-type kinds, filters/tokens, media
-      stats) matching §2 before any write.
+      *(`server/src/apkg.rs`: `parse_apkg` + `ApkgReport`.)*
+- [x] `--dry-run` feature report (counts, note-type kinds, fields/filters/
+      specials, media stats) before any write. *(`server/src/bin/apkg.rs`.)*
+- [x] Verified on the sample deck: **6,697 notes / 8,545 cards / 953 media /
+      598 decks / 1 cloze note type**; filters `cloze`+`edit`, special `Tags`,
+      2,130 notes with images — matching plan §2. *(Detection of the newer
+      `collection.anki21b` container reports "unsupported" clearly.)*
 
 #### US-12.2 — Map into the DB (Phase 2)  `[ ]`
 

@@ -8,6 +8,7 @@
 //! listener); the library owns everything testable.
 
 pub mod app;
+pub mod apkg;
 pub mod auth;
 pub mod db;
 pub mod db_types;
