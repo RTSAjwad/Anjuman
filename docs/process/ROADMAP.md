@@ -3292,6 +3292,95 @@ console errors, and network failures.
 
 ---
 
+## 12. Anki import + simulated school   `[~]`
+
+A lossless, secure **Anki `.apkg` importer** plus a **one-year simulated-school
+seed**, so the statistics/analytics screen can be exercised and tested against
+realistic, Anki-parity data. Full plan:
+[`docs/client/IMPORT_AND_SEED_PLAN.md`](../client/IMPORT_AND_SEED_PLAN.md).
+
+> Ownership: core leads Phases 0–7 (`contracts/`, `server/`, `client/shared/`,
+> `server/migrations/`); the shell owns Phase 8 (import UI + card iframe).
+
+### Reference facts (deck inspection, plan §2)
+
+6,697 notes / 8,545 cards / 953 media / 598 decks; one cloze note type; empty
+revlog. The deck file is gitignored — never commit it or reference it by hash;
+Phase 7 uses synthetic `.apkg` fixtures generated at test time.
+
+### Stories
+
+#### US-12.0 — Foundations (Phase 0)  `[x]`
+
+- [x] Migrations `0028_note_type_kind` (`kind` enum on `note_types`),
+      `0029_notes_guid` (`notes.guid` + partial unique index),
+      `0030_media` (media metadata table; bytes on disk under ignored
+      `/data/media`), and `0031_import_batches` (minimal import provenance).
+- [x] `DbNoteTypeKind` (`#[derive(sqlx::Type)]`, mirroring `card_state`).
+- [x] `zip` + `rusqlite` (bundled) added to `server/Cargo.toml`.
+- [x] Renderer contract written:
+      [`docs/support/template-semantics.md`](../support/template-semantics.md).
+- [x] Sandbox security model written:
+      [`docs/support/template-js-sandbox.md`](../support/template-js-sandbox.md).
+- [x] Migrations apply cleanly on a fresh DB **and** the existing dev DB;
+      `cargo build` + `cargo test` green with no new warnings.
+
+#### US-12.1 — `.apkg` parser + `--dry-run` (Phase 1)  `[ ]`
+
+- [ ] `zip` → `collection.anki21` (fall back to `collection.anki2`) → SQLite via
+      `rusqlite`; read `col`, `notes`, `cards`, `revlog`, media manifest.
+- [ ] `--dry-run` feature report (counts, note-type kinds, filters/tokens, media
+      stats) matching §2 before any write.
+
+#### US-12.2 — Map into the DB (Phase 2)  `[ ]`
+
+- [ ] Note types (incl. `kind = cloze`), templates, deck tree, notes (+ `guid`,
+      tags), cards, media; idempotent by `guid`; imported cards are **New**.
+- [ ] Importing the real deck yields exactly 6,697 / 8,545 / 953 / 598; a second
+      import is a no-op.
+
+#### US-12.3 — Renderer parity (Phase 3)  `[ ]`
+
+- [ ] Implement the contract in `template-semantics.md` (conditionals, special
+      fields, filters, cloze expansion, media rewrite, CSS, empty-card
+      suppression, MathJax); no unresolved `{{…}}` / raw media paths leak.
+
+#### US-12.4 — Secure template-JS runtime (Phase 4)  `[ ]`
+
+- [ ] Implement `template-js-sandbox.md` (sandboxed iframe, strict CSP, JS-API
+      shim, `pycmd` allowlist, timeouts); the Phase 7 security tests pass.
+
+#### US-12.5 — Media serving (Phase 5)  `[ ]`
+
+- [ ] `GET /media/{id}`: authorize by deck access, `Content-Type`, caching
+      headers, byte-range; bytes from ignored `/data/media`.
+
+#### US-12.6 — Simulation seed (Phase 6)  `[ ]`
+
+- [ ] `server/src/bin/seed_sim.rs` (1 admin, 2 teachers, 20 students, 2 classes;
+      10 new cards/student/day for 365 days via `fsrs`; deterministic);
+      `nix run .#seed`.
+
+#### US-12.7 — Tests (Phase 7)  `[ ]`
+
+- [ ] Synthetic `.apkg` fixtures; parser/mapping/renderer golden tests; Phase 4
+      security tests; simulator determinism; Playwright stats-with-sim-data.
+
+#### US-12.8 — Shell import UI + card iframe (Phase 8)  `[ ]`
+
+- [ ] Teacher “Import deck” upload dialog + progress/result report; card iframe
+      media display + night mode; consumes core `Event`s/views only.
+
+### Definition of done (stage 12)
+
+- Every phase: `cargo build` + `cargo test` green in the affected workspace(s);
+  named tests per acceptance criterion; OpenAPI regenerates for any new route;
+  no new warnings.
+- Never commit the deck or media (`decks/`, `*.apkg`, `/data/media` ignored).
+- Security invariants in `template-js-sandbox.md` §8 are covered by tests.
+
+---
+
 ## Notes
 
 - **Ordering rationale:** task 1 is invisible-but-risky infrastructure (no API

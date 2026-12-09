@@ -28,6 +28,8 @@ Stories in `ROADMAP.md` are derived from them.
 | [`support/preferences.md`](./support/preferences.md) | roadmap task 3 | Anki preferences feature parity (server-side subset). |
 | [`support/screens.md`](./support/screens.md) | roadmap task 4 | Client screens + client-side behaviour matrix. |
 | [`support/statistics.md`](./support/statistics.md) | statistics/analytics stage | Stats, analytics & dashboard: Anki parity + teacher/admin extensions. |
+| [`support/template-semantics.md`](./support/template-semantics.md) | import/seed stage (Phase 3) | Anki card-template rendering contract: conditionals, special fields, filters, cloze, media, CSS, empty-card suppression, add-on-less degradation. |
+| [`support/template-js-sandbox.md`](./support/template-js-sandbox.md) | import/seed stage (Phase 4) | Secure template-JS runtime: iframe sandbox, CSP, Anki JS API shim, `pycmd` allowlist, timeouts. |
 
 ## Client architecture & guides
 

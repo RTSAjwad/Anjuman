@@ -155,6 +155,12 @@ flowchart LR
   second import is a no-op (no duplicates).
 
 ### Phase 3 — Renderer parity (server + shell)
+
+The exact rendering contract (conditionals, special fields, filters, cloze,
+media rewrite, CSS, empty-card suppression, add-on-less degradation) is
+specified in
+[`docs/support/template-semantics.md`](../support/template-semantics.md).
+
 - Extend `server/src/note_types.rs::render_template` (today it only substitutes
   `{{Field}}`) to support:
   - **conditionals** (`{{#Field}}…{{/Field}}`, `{{^Field}}…{{/Field}}`),
@@ -170,6 +176,11 @@ flowchart LR
   the correct number of cards; no unresolved `{{…}}` or raw media paths leak.
 
 ### Phase 4 — Secure template-JS runtime (server + shell)
+
+The exact sandbox/security contract (iframe flags, CSP, JS-API shim, `pycmd`
+allowlist, timeouts, messaging) is specified in
+[`docs/support/template-js-sandbox.md`](../support/template-js-sandbox.md).
+
 - Run template scripts in a **sandboxed iframe**: `sandbox="allow-scripts"` with
   **no** `allow-same-origin`; strict CSP (no network); an **Anki JS API shim**
   (`anki.*` documented surface only); a **`pycmd` allowlist**; execution
@@ -212,6 +223,7 @@ flowchart LR
 
 ## 7. Security model (template JS)
 
+Full specification: [`docs/support/template-js-sandbox.md`](../support/template-js-sandbox.md).
 Template JavaScript is **untrusted**. Invariants:
 
 - Runs in a sandboxed iframe: `allow-scripts`, **not** `allow-same-origin`.

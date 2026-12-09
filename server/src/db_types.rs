@@ -53,6 +53,15 @@ pub enum DbStepKind {
     Relearning,
 }
 
+/// Mirrors the `note_type_kind` enum (`standard`, `cloze`). Drives cloze card
+/// generation in the Anki importer (Phase 2) and renderer (Phase 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Type)]
+#[sqlx(type_name = "note_type_kind", rename_all = "lowercase")]
+pub enum DbNoteTypeKind {
+    Standard,
+    Cloze,
+}
+
 /// Mirrors the `leech_action` enum (`tag_only`, `suspend_card`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Type)]
 #[sqlx(type_name = "leech_action", rename_all = "snake_case")]
