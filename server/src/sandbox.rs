@@ -165,10 +165,23 @@ pub struct SandboxOptions {
 /// and the shim are injected; the rendered side (already wrapped in `.card` by
 /// the renderer) follows. Feed the result to an iframe with
 /// [`iframe_sandbox_attr`] and no `allow-same-origin`.
+/// Anki's default night-mode base, injected **after** the note-type styling when
+/// `night_mode` is set. The `body.nightMode .card` selector (specificity 0,1,1)
+/// beats an author's plain `.card { background:white; color:black }` (0,1,0), so
+/// note types without their own `.nightMode` rules don't render white-on-light;
+/// an author's higher-specificity `.nightMode …` override still wins. Only LaTeX
+/// and drawings are inverted — never arbitrary images.
+const NIGHT_MODE_BASE: &str = "\
+body.nightMode { background-color: #1f1f1f; color: #e5e5e5; }\n\
+body.nightMode .card { background-color: #1f1f1f; color: #e5e5e5; }\n\
+.nightMode .latex { filter: invert(100%); }\n\
+.nightMode img.drawing { filter: invert(1) hue-rotate(180deg); }\n";
+
 #[must_use]
 pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOptions) -> String {
     let csp = csp(&opts.media_origin);
     let body_class = if opts.night_mode { "nightMode" } else { "card" };
+    let night_base = if opts.night_mode { NIGHT_MODE_BASE } else { "" };
     let shim = shim_js();
     // The media map is data; escape `<` so a crafted name cannot break out of
     // the inline `<script>` (JSON escapes it as \u003c).
@@ -182,7 +195,7 @@ pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOpt
 <meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<style>\n{styling}\nhtml,body{{margin:0;padding:0;}}\nimg{{max-width:100%;}}\n</style>\n\
+<style>\n{styling}\n{night_base}\nhtml,body{{margin:0;padding:0;}}\nimg{{max-width:100%;}}\n</style>\n\
 </head>\n\
 <body class=\"{body_class}\">\n\
 <script>window.__anjumanMedia = {media_json};</script>\n\
@@ -330,5 +343,35 @@ mod tests {
         // The literal `</script>` from the key must not appear (escaped as \u003c).
         assert!(!doc.contains("bad</script>x"));
         assert!(doc.contains("\\u003c"));
+    }
+
+    #[test]
+    fn night_mode_injects_base_only_when_night() {
+        let night = build_card_document(
+            "<div class=\"card\">x</div>",
+            ".card { background:white; color:black; }",
+            &SandboxOptions {
+                media_origin: String::new(),
+                night_mode: true,
+                media: Default::default(),
+            },
+        );
+        assert!(night.contains("body.nightMode"), "night base present");
+        assert!(night.contains("#1f1f1f"), "night canvas");
+        assert!(night.contains("#e5e5e5"), "night foreground");
+        assert!(night.contains(".latex"), "latex inversion");
+        assert!(night.contains("img.drawing"), "drawing inversion");
+        // Injected after the note-type styling so it can override it.
+        let styling_pos = night.find(".card { background:white").expect("styling");
+        let base_pos = night.find("body.nightMode").expect("base");
+        assert!(styling_pos < base_pos, "night base must follow the styling");
+
+        let light = build_card_document(
+            "<div class=\"card\">x</div>",
+            ".card { background:white; color:black; }",
+            &SandboxOptions::default(),
+        );
+        assert!(!light.contains("body.nightMode"), "no night base in light doc");
+        assert!(!light.contains("#1f1f1f"));
     }
 }
