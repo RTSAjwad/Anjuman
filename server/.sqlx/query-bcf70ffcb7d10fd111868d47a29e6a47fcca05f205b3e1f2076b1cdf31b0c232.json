@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, deck_id, template_id FROM cards WHERE note_id = $1 ORDER BY deck_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "deck_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "template_id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "bcf70ffcb7d10fd111868d47a29e6a47fcca05f205b3e1f2076b1cdf31b0c232"
+}

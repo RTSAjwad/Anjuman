@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE deck_options SET leech_action = $1::text::leech_action WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3959e7586aed8e90bebe160c37f1a616aaf231f748758788b858e500f1a69af7"
+}

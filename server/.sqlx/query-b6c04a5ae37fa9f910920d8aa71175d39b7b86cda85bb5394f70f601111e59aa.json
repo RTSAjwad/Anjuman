@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                SELECT COUNT(*) as \"total!: i64\"\n                FROM cards c\n                WHERE c.deck_id IN (\n                    WITH RECURSIVE subtree(id) AS (\n                        SELECT $1::BIGINT\n                        UNION ALL\n                        SELECT d.id FROM decks d JOIN subtree s ON d.parent_id = s.id\n                    )\n                    SELECT id FROM subtree\n                )\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "total!: i64",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b6c04a5ae37fa9f910920d8aa71175d39b7b86cda85bb5394f70f601111e59aa"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE deck_options SET interday_order = $1::text::interday_order WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0ff81223a9d152ad73277adddc1fe99068565a2dd7e3b7583a358cba2bd37844"
+}

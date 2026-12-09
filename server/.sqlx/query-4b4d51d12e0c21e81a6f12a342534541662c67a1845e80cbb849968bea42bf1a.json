@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE deck_options SET new_sort_order = $1::text::new_sort_order WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b4d51d12e0c21e81a6f12a342534541662c67a1845e80cbb849968bea42bf1a"
+}

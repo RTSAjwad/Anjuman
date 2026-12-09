@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO deck_option_steps (options_id, kind, step_index, seconds) VALUES ($1, 'relearning', $2, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8deb93aa3f2e07e92fb6504659cf73dd2e5646bb2d997cd4c8e19b225b4e2f6f"
+}

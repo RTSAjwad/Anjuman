@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH RECURSIVE subtree(id) AS (\n            SELECT $1::bigint\n            UNION ALL\n            SELECT d.id FROM decks d JOIN subtree s ON d.parent_id = s.id\n        )\n        SELECT c.deck_id,\n               COALESCE(SUM(CASE WHEN r.state_before = 'new' THEN 1 ELSE 0 END), 0) as \"new_seen!: i64\",\n               COALESCE(SUM(CASE WHEN r.state_before = 'review' THEN 1 ELSE 0 END), 0) as \"review_seen!: i64\",\n               COALESCE(SUM(CASE WHEN r.state_before IN ('learning', 'relearning') AND r.interday THEN 1 ELSE 0 END), 0) as \"interday_seen!: i64\"\n        FROM reviews r\n        JOIN cards c ON c.id = r.card_id\n        WHERE r.student_id = $2 AND r.reviewed_at >= $3\n          AND c.deck_id IN (SELECT id FROM subtree)\n        GROUP BY c.deck_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "deck_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "new_seen!: i64",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "review_seen!: i64",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "interday_seen!: i64",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "96a6446ea941100126463107de247eee153ad83770f45a720f32b476563fca55"
+}

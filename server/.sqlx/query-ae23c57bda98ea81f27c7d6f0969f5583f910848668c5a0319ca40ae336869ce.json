@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO users (school_id, email, password_hash, role, first_name, last_name)\n        VALUES (1, $1, 'x', $2::text::user_role, 'Test', 'User')\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ae23c57bda98ea81f27c7d6f0969f5583f910848668c5a0319ca40ae336869ce"
+}

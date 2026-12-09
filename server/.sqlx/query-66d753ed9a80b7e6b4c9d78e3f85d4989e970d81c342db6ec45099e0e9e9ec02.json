@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO student_card_states (student_id, card_id, state, due_at, stability, difficulty, reps, lapses, step_index) VALUES ($1, $2, 'review', $3, 0.0, 0.0, 1, 0, 0)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "66d753ed9a80b7e6b4c9d78e3f85d4989e970d81c342db6ec45099e0e9e9ec02"
+}

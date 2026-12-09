@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE student_card_states\n        SET state = 'new', stability = 0.0, difficulty = 0.0,\n            step_index = 0, reps = 0, lapses = 0,\n            due_at = NULL, last_reviewed_at = NULL,\n            suspended = FALSE, buried_at = NULL, bury_reason = NULL,\n            leech_at = NULL\n        WHERE student_id = $1 AND card_id = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "335b944ea5becfd6e524b59a95e056a5d36db89098e27a99d8801d45826cafc5"
+}

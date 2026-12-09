@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM deck_option_steps WHERE options_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "781b90dbb53d6e2a0b71f2b74cb7142358b2b64d669d46d1fde1aafc0ebc2d66"
+}

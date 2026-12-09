@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE student_card_states SET stability = 90.0 WHERE student_id = $1 AND card_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6d0c7a0e510af836fa03cc02009d93570e920b4a4af17fea61fc0cc8990496e3"
+}

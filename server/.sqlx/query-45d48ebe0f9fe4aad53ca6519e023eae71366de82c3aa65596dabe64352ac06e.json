@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE student_card_states SET flag = $1 WHERE student_id = $2 AND card_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "45d48ebe0f9fe4aad53ca6519e023eae71366de82c3aa65596dabe64352ac06e"
+}

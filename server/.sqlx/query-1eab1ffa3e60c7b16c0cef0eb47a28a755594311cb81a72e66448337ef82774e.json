@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO reviews (student_id, card_id, rating, reviewed_at, state_before) VALUES ($1, $2, 4, NOW(), 'review')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1eab1ffa3e60c7b16c0cef0eb47a28a755594311cb81a72e66448337ef82774e"
+}

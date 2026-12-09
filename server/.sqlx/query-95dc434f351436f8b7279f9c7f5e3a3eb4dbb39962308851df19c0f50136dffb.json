@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH RECURSIVE descendants(id) AS (\n            SELECT d.id FROM decks d WHERE d.parent_id = $1\n            UNION ALL\n            SELECT d.id FROM decks d JOIN descendants s ON d.parent_id = s.id\n        )\n        SELECT id FROM descendants\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "95dc434f351436f8b7279f9c7f5e3a3eb4dbb39962308851df19c0f50136dffb"
+}

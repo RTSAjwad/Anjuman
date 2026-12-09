@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+# The server crate uses `sqlx::query!`/`query_as!`, which normally verify SQL
+# against a live database at *compile* time. We remove that dependency by
+# committing the offline query metadata in `server/.sqlx` and building with
+# `SQLX_OFFLINE=true`. This workflow guarantees that metadata stays in sync with
+# the code and migrations: if a query changes without re-running
+# `cargo sqlx prepare`, CI fails.
+jobs:
+  sqlx-offline:
+    name: sqlx offline data is current
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: anjuman
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/anjuman
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Separate cache from any future client/server job.
+          workspaces: server
+
+      - name: Install sqlx-cli (matches the crate: sqlx 0.8.6)
+        run: >
+          cargo install sqlx-cli --version 0.8.6 --locked
+          --no-default-features --features postgres,rustls
+
+      - name: Apply migrations to the CI database
+        run: sqlx migrate run --source server/migrations
+
+      - name: Check committed offline metadata is up to date
+        working-directory: server
+        run: cargo sqlx prepare --check -- --all-targets
+
+      - name: Build fully offline (proves no live DB is needed)
+        working-directory: server
+        env:
+          SQLX_OFFLINE: "true"
+          # Explicitly drop DATABASE_URL so the build cannot fall back to it.
+          DATABASE_URL: ""
+        run: cargo build --all-targets

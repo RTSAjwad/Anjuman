@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE student_card_states SET buried_at = NULL, bury_reason = NULL WHERE student_id = $1 AND card_id = $2 AND bury_reason IN ('user_card', 'user_note')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "347cd039128a5a2a8011a4cc81b4c32f6da2f209d891e676b25339f9af860ed5"
+}

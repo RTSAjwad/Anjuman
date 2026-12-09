@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE deck_options SET maximum_interval = 1 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "79af0ddd455f1e29fd34eb27f101cda122f5dffe0aa95c3fcdd7c1f3d71f2853"
+}

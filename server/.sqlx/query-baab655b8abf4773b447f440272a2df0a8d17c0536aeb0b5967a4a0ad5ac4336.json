@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE deck_options SET new_gather_order = $1::text::new_gather_order WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "baab655b8abf4773b447f440272a2df0a8d17c0536aeb0b5967a4a0ad5ac4336"
+}

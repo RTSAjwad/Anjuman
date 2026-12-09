@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE note_type_templates SET name = $1 WHERE id = $2 AND note_type_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e6a52a44002ce9b95da08c1748d6d2eb7b6274aeefd6c4c37af8ddd3ed77dff3"
+}

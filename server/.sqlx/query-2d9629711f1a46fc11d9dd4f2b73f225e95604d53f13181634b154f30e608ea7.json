@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT nt.id FROM cards c JOIN notes n ON n.id = c.note_id JOIN note_types nt ON nt.id = n.note_type_id WHERE c.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2d9629711f1a46fc11d9dd4f2b73f225e95604d53f13181634b154f30e608ea7"
+}

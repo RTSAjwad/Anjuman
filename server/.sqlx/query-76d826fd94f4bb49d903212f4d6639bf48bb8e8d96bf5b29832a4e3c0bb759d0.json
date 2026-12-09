@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind as \"kind!: DbStepKind\", step_index, seconds FROM deck_option_steps WHERE options_id = $1 ORDER BY kind, step_index",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!: DbStepKind",
+        "type_info": {
+          "Custom": {
+            "name": "step_kind",
+            "kind": {
+              "Enum": [
+                "learning",
+                "relearning"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "step_index",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "seconds",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "76d826fd94f4bb49d903212f4d6639bf48bb8e8d96bf5b29832a4e3c0bb759d0"
+}

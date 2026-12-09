@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n            SELECT 1 FROM deck_classes dcl\n            JOIN class_members cm ON cm.class_id = dcl.class_id\n            WHERE dcl.deck_id = $1 AND cm.user_id = $2\n        ) AS \"exists!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!: bool",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "516136f208636936945b2c7ecd9faa29d00bb59312bc2e11ea9985231b922cbb"
+}

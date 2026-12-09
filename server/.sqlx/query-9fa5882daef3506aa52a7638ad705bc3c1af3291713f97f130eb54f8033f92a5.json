@@ -1,0 +1,95 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT scs.state as \"state!: DbCardState\", scs.stability, scs.difficulty, scs.last_reviewed_at,\n               scs.due_at, scs.reps, scs.lapses, scs.step_index, scs.leech_at, c.deck_id, c.note_id\n        FROM student_card_states scs\n        JOIN cards c ON c.id = scs.card_id\n        WHERE scs.student_id = $1 AND scs.card_id = $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state!: DbCardState",
+        "type_info": {
+          "Custom": {
+            "name": "card_state",
+            "kind": {
+              "Enum": [
+                "new",
+                "learning",
+                "review",
+                "relearning"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "stability",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 2,
+        "name": "difficulty",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 3,
+        "name": "last_reviewed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "due_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "reps",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "lapses",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "step_index",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "leech_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "deck_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "note_id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "9fa5882daef3506aa52a7638ad705bc3c1af3291713f97f130eb54f8033f92a5"
+}

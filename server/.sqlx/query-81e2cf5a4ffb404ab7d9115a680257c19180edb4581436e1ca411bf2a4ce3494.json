@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM note_types WHERE id = $1 AND school_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "81e2cf5a4ffb404ab7d9115a680257c19180edb4581436e1ca411bf2a4ce3494"
+}

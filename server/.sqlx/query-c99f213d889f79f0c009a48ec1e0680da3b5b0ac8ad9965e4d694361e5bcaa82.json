@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT state as \"state!: DbCardState\", due_at, suspended, buried_at, bury_reason FROM student_card_states WHERE student_id = $1 AND card_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state!: DbCardState",
+        "type_info": {
+          "Custom": {
+            "name": "card_state",
+            "kind": {
+              "Enum": [
+                "new",
+                "learning",
+                "review",
+                "relearning"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "due_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 2,
+        "name": "suspended",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "buried_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "bury_reason",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "c99f213d889f79f0c009a48ec1e0680da3b5b0ac8ad9965e4d694361e5bcaa82"
+}

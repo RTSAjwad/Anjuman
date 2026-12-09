@@ -1,0 +1,309 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, school_id, name, desired_retention, bury_new, bury_review, bury_interday, new_per_day, review_per_day, leech_threshold, leech_action as \"leech_action!: DbLeechAction\", new_gather_order as \"new_gather_order!: DbNewGatherOrder\", new_sort_order as \"new_sort_order!: DbNewSortOrder\", new_review_order as \"new_review_order!: DbNewReviewOrder\", interday_order as \"interday_order!: DbInterdayOrder\", review_sort_order as \"review_sort_order!: DbReviewSortOrder\", show_on_screen_timer, stop_timer_on_answer, dont_play_audio_automatically, skip_question_when_replaying_answer, auto_advance_seconds_show_question, auto_advance_seconds_show_answer, auto_advance_wait_for_audio, auto_advance_question_action as \"auto_advance_question_action!: DbAutoAdvanceQuestionAction\", auto_advance_answer_action as \"auto_advance_answer_action!: DbAutoAdvanceAnswerAction\", maximum_answer_seconds, maximum_interval, easy_days, insertion_order as \"insertion_order!: DbInsertionOrder\", fsrs_parameters FROM deck_options WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "school_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "desired_retention",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 4,
+        "name": "bury_new",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "bury_review",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "bury_interday",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "new_per_day",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "review_per_day",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "leech_threshold",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "leech_action!: DbLeechAction",
+        "type_info": {
+          "Custom": {
+            "name": "leech_action",
+            "kind": {
+              "Enum": [
+                "tag_only",
+                "suspend_card"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "new_gather_order!: DbNewGatherOrder",
+        "type_info": {
+          "Custom": {
+            "name": "new_gather_order",
+            "kind": {
+              "Enum": [
+                "deck",
+                "deck_then_random_notes",
+                "ascending",
+                "descending",
+                "random_notes",
+                "random_cards"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "new_sort_order!: DbNewSortOrder",
+        "type_info": {
+          "Custom": {
+            "name": "new_sort_order",
+            "kind": {
+              "Enum": [
+                "card_type_then_gathered",
+                "gathered",
+                "card_type_then_random",
+                "random_note_then_card_type",
+                "random"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "new_review_order!: DbNewReviewOrder",
+        "type_info": {
+          "Custom": {
+            "name": "new_review_order",
+            "kind": {
+              "Enum": [
+                "mix",
+                "before",
+                "after"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "interday_order!: DbInterdayOrder",
+        "type_info": {
+          "Custom": {
+            "name": "interday_order",
+            "kind": {
+              "Enum": [
+                "mix",
+                "before",
+                "after"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "review_sort_order!: DbReviewSortOrder",
+        "type_info": {
+          "Custom": {
+            "name": "review_sort_order",
+            "kind": {
+              "Enum": [
+                "due_then_random",
+                "due_then_deck",
+                "deck_then_due",
+                "ascending_interval",
+                "descending_interval",
+                "easy_first",
+                "difficult_first",
+                "ascending_retrievability",
+                "descending_retrievability",
+                "relative_overdueness",
+                "random",
+                "order_added",
+                "latest_added_first"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "show_on_screen_timer",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 17,
+        "name": "stop_timer_on_answer",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 18,
+        "name": "dont_play_audio_automatically",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 19,
+        "name": "skip_question_when_replaying_answer",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 20,
+        "name": "auto_advance_seconds_show_question",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 21,
+        "name": "auto_advance_seconds_show_answer",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 22,
+        "name": "auto_advance_wait_for_audio",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 23,
+        "name": "auto_advance_question_action!: DbAutoAdvanceQuestionAction",
+        "type_info": {
+          "Custom": {
+            "name": "auto_advance_question_action",
+            "kind": {
+              "Enum": [
+                "show_answer",
+                "show_card"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "auto_advance_answer_action!: DbAutoAdvanceAnswerAction",
+        "type_info": {
+          "Custom": {
+            "name": "auto_advance_answer_action",
+            "kind": {
+              "Enum": [
+                "bury_card",
+                "answer_again",
+                "answer_good",
+                "answer_hard",
+                "show_reminder"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "maximum_answer_seconds",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 26,
+        "name": "maximum_interval",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 27,
+        "name": "easy_days",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 28,
+        "name": "insertion_order!: DbInsertionOrder",
+        "type_info": {
+          "Custom": {
+            "name": "insertion_order",
+            "kind": {
+              "Enum": [
+                "sequential",
+                "random"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 29,
+        "name": "fsrs_parameters",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "08ef1a2694cae171e1519e1695f9e618e6c9e8a0faa6cf11776465e4a7d51a91"
+}

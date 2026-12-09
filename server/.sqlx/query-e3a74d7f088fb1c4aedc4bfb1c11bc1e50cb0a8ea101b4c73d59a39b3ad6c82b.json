@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            COALESCE(SUM(CASE WHEN state_before = 'new' THEN 1 ELSE 0 END), 0) as \"new_seen!: i64\",\n            COALESCE(SUM(CASE WHEN state_before = 'review' THEN 1 ELSE 0 END), 0) as \"review_seen!: i64\",\n            COALESCE(SUM(CASE WHEN state_before IN ('learning', 'relearning') AND interday THEN 1 ELSE 0 END), 0) as \"interday_seen!: i64\"\n        FROM reviews\n        WHERE student_id = $1 AND reviewed_at >= $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "new_seen!: i64",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "review_seen!: i64",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "interday_seen!: i64",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e3a74d7f088fb1c4aedc4bfb1c11bc1e50cb0a8ea101b4c73d59a39b3ad6c82b"
+}

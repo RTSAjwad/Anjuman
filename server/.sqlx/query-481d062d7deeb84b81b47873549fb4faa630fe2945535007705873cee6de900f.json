@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO note_tags (note_id, tag_id)\n         SELECT nt.note_id, $2 FROM note_tags nt WHERE nt.tag_id = $1\n         ON CONFLICT (note_id, tag_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "481d062d7deeb84b81b47873549fb4faa630fe2945535007705873cee6de900f"
+}

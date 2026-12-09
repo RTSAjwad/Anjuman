@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT new_per_day_mode as \"new_per_day_mode!: DbLimitMode\",\n               review_per_day_mode as \"review_per_day_mode!: DbLimitMode\",\n               new_per_day_override,\n               review_per_day_override,\n               new_per_day_today_date,\n               review_per_day_today_date\n        FROM decks\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "new_per_day_mode!: DbLimitMode",
+        "type_info": {
+          "Custom": {
+            "name": "limit_mode",
+            "kind": {
+              "Enum": [
+                "preset",
+                "this_deck",
+                "today_only"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "review_per_day_mode!: DbLimitMode",
+        "type_info": {
+          "Custom": {
+            "name": "limit_mode",
+            "kind": {
+              "Enum": [
+                "preset",
+                "this_deck",
+                "today_only"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "new_per_day_override",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "review_per_day_override",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "new_per_day_today_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 5,
+        "name": "review_per_day_today_date",
+        "type_info": "Date"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "ee2b18a0dcc87adf0fe334d6f2c8e34d53f875b22fedd068fd74bb6fbc3658c2"
+}

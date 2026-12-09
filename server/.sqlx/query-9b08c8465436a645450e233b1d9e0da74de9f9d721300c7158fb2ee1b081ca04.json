@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH RECURSIVE\n            granted(id) AS (\n                SELECT d.id\n                FROM decks d\n                LEFT JOIN deck_classes dcl ON dcl.deck_id = d.id\n                LEFT JOIN class_members cm ON cm.class_id = dcl.class_id AND cm.user_id = $1\n                LEFT JOIN deck_collaborators dc ON dc.deck_id = d.id AND dc.user_id = $1\n                WHERE d.school_id = $2 AND (cm.user_id IS NOT NULL OR dc.user_id IS NOT NULL)\n            ),\n            subtree(id) AS (\n                SELECT id FROM granted\n                UNION\n                SELECT d.id FROM decks d JOIN subtree s ON d.parent_id = s.id\n            )\n            SELECT DISTINCT id FROM subtree\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9b08c8465436a645450e233b1d9e0da74de9f9d721300c7158fb2ee1b081ca04"
+}

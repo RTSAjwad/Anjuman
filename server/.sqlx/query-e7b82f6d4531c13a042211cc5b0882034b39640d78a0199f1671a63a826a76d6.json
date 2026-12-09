@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO student_card_states\n            (student_id, card_id, state, stability, difficulty, reps, lapses)\n        SELECT $1, c.id, 'new', 0.0, 0.0, 0, 0\n        FROM cards c\n        WHERE c.note_id = $2\n        ON CONFLICT (student_id, card_id) DO NOTHING\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e7b82f6d4531c13a042211cc5b0882034b39640d78a0199f1671a63a826a76d6"
+}

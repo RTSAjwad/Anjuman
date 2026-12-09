@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE decks SET new_per_day_mode = 'this_deck', new_per_day_override = 5 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "030a27f71860734de0bba1384d62f9e295c232f9ba375f1291509956deedbfc6"
+}

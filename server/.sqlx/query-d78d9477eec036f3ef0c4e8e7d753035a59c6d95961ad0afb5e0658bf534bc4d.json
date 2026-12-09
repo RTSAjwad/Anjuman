@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE deck_options SET maximum_answer_seconds = 30 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d78d9477eec036f3ef0c4e8e7d753035a59c6d95961ad0afb5e0658bf534bc4d"
+}

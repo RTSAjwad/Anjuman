@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM note_tags WHERE note_id = $1 AND tag_id = (SELECT id FROM tags WHERE name = $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5281340d3f8634a1b9725832ea00bc34bda530b8056fb8e178d18e84061d4f9f"
+}

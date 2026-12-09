@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO cards (note_id, deck_id, template_id, created_at)\n        SELECT n.id,\n               (SELECT c.deck_id FROM cards c WHERE c.note_id = n.id ORDER BY c.id ASC LIMIT 1),\n               $1,\n               $2\n        FROM notes n\n        WHERE n.note_type_id = $3\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa1c892c6b0c2e82ef602bf0c317c9194436b0645d24c2b6ee989febeb57446a"
+}

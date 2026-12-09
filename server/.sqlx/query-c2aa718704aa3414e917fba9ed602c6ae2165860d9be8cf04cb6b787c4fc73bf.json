@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT scs.suspended, scs.buried_at, scs.bury_reason FROM student_card_states scs JOIN cards c ON c.id = scs.card_id WHERE scs.student_id = $1 AND c.note_id = $2 LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "suspended",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "buried_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 2,
+        "name": "bury_reason",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "c2aa718704aa3414e917fba9ed602c6ae2165860d9be8cf04cb6b787c4fc73bf"
+}

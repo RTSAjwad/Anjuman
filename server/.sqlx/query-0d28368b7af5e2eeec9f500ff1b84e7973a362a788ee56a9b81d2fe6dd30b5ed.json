@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO class_members (class_id, user_id, role, joined_at) VALUES ($1, $2, 'student', NOW())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0d28368b7af5e2eeec9f500ff1b84e7973a362a788ee56a9b81d2fe6dd30b5ed"
+}

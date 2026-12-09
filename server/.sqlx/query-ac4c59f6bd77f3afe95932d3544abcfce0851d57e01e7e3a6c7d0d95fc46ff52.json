@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO note_types (school_id, name, field_names, sort_field, styling, created_by) VALUES (1, $1, '[\"Front\"]', 'Front', '.card {} ', $2) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ac4c59f6bd77f3afe95932d3544abcfce0851d57e01e7e3a6c7d0d95fc46ff52"
+}

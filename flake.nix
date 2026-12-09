@@ -135,7 +135,10 @@
         # the process-compose group below, which runs the whole stack at once).
         apps = {
           # `nix run .#server` — run the Axum backend (Postgres must already be
-          # up; see `nix run .#anjuman`).
+          # up; see `nix run .#anjuman`). Builds offline from `server/.sqlx`, and
+          # migrates the target DB at startup (via `main.rs`) — unchanged. This is
+          # a dev convenience that may point at any DATABASE_URL, so it does NOT
+          # run a separate migrate step; only the `.#anjuman` group does that.
           server = {
             type = "app";
             program = let
@@ -144,6 +147,7 @@
                 runtimeInputs = server-packages;
                 text = ''
                   export DATABASE_URL="''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}"
+                  export SQLX_OFFLINE="''${SQLX_OFFLINE:-true}"
                   exec cargo run --manifest-path server/Cargo.toml "$@"
                 '';
               };
@@ -162,6 +166,7 @@
                 text = ''
                   export DATABASE_URL="''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}"
                   export ANJUMAN_MEDIA_DIR="''${ANJUMAN_MEDIA_DIR:-data/media}"
+                  export SQLX_OFFLINE="''${SQLX_OFFLINE:-true}"
                   exec cargo run --manifest-path server/Cargo.toml --bin seed_sim "$@"
                 '';
               };
@@ -212,6 +217,10 @@
 
             shellHook = ''
               export DATABASE_URL=''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}
+              # Build against the committed `server/.sqlx` offline data so
+              # `cargo build`/`cargo test` don't need a live DB. Refresh it with
+              # `SQLX_OFFLINE=false cargo sqlx prepare --manifest-path server/Cargo.toml --all-targets`.
+              export SQLX_OFFLINE=''${SQLX_OFFLINE:-true}
 
               echo "Anjuman dev shell (rust $(rustc --version | awk '{print $2}'))"
               echo "  wasm target:  $(rustup target list --installed 2>/dev/null | grep wasm32 || echo 'via toolchain')"
@@ -241,6 +250,10 @@
 
             shellHook = ''
               export DATABASE_URL=''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}
+              # Build against the committed `server/.sqlx` offline data so
+              # `cargo build`/`cargo test` don't need a live DB. Refresh it with
+              # `SQLX_OFFLINE=false cargo sqlx prepare --manifest-path server/Cargo.toml --all-targets`.
+              export SQLX_OFFLINE=''${SQLX_OFFLINE:-true}
 
               echo "Anjuman server dev shell (rust $(rustc --version | awk '{print $2}'))"
               echo "  Postgres: run 'nix run .#anjuman' in another terminal"
@@ -266,20 +279,40 @@
           };
 
           settings.processes = {
+            # Bring the dev database up to date before the server starts. Run as
+            # an explicit step (not inside `cargo run`) so the server never races
+            # pending migrations, and so a broken migration fails fast and alone.
+            migrate = {
+              command = pkgs.writeShellApplication {
+                name = "anjuman-migrate";
+                runtimeInputs = server-packages;
+                text = ''
+                  export DATABASE_URL="''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}"
+                  exec sqlx migrate run --source server/migrations
+                '';
+              };
+              depends_on.pg.condition = "process_healthy";
+            };
+
             # Run the Axum backend. Postgres (above) is started by this group, so
-            # `DATABASE_URL` points at the group's own Postgres. `depends_on` the
-            # Postgres readiness probe so the server's startup migrations don't
-            # race an unready database.
+            # `DATABASE_URL` points at the group's own Postgres. Wait for the
+            # `migrate` step to finish successfully first (which itself waits for
+            # Postgres to be healthy), so the server's startup never races an
+            # unmigrated database. `cargo run` itself is unchanged.
             server = {
               command = pkgs.writeShellApplication {
                 name = "anjuman-server";
                 runtimeInputs = server-packages;
                 text = ''
                   export DATABASE_URL="''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}"
+                  export SQLX_OFFLINE="''${SQLX_OFFLINE:-true}"
                   exec cargo run --manifest-path server/Cargo.toml
                 '';
               };
-              depends_on.pg.condition = "process_healthy";
+              depends_on = {
+                pg.condition = "process_healthy";
+                migrate.condition = "process_completed_successfully";
+              };
             };
 
             # Serve the React shell: install deps, rebuild the generated WASM +

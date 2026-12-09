@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT scs.card_id, scs.state as \"state!: DbCardState\", scs.step_index as \"step_index: i64\",\n               scs.suspended as \"suspended: bool\", scs.buried_at, c.deck_id\n        FROM student_card_states scs\n        JOIN cards c ON c.id = scs.card_id\n        WHERE scs.student_id = $1 AND c.note_id = $2 AND scs.card_id != $3\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "card_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "state!: DbCardState",
+        "type_info": {
+          "Custom": {
+            "name": "card_state",
+            "kind": {
+              "Enum": [
+                "new",
+                "learning",
+                "review",
+                "relearning"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "step_index: i64",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "suspended: bool",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "buried_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "deck_id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "19d87f7702a57062eca83f454cb9abab72566b7e51d383ff05b931dd24593020"
+}

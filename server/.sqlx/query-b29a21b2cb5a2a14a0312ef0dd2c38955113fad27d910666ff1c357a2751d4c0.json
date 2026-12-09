@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT BOOL_AND(scs.suspended) AS note_suspended, BOOL_AND(scs.buried_at IS NOT NULL) AS note_buried FROM student_card_states scs JOIN cards c ON c.id = scs.card_id WHERE scs.student_id = $1 AND c.note_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "note_suspended",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "note_buried",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b29a21b2cb5a2a14a0312ef0dd2c38955113fad27d910666ff1c357a2751d4c0"
+}

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO deck_options (school_id, name, leech_threshold, leech_action) VALUES ($1, $2, $3, $4::text::leech_action) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fbcf69c734d039174bf4cc1b483f5471acc0dc6c302c51271c1be005d577cecf"
+}

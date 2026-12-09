@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO class_members (class_id, user_id, role, joined_at)\n        VALUES ($1, $2, $3::text::membership_role, $4)\n        ON CONFLICT(class_id, user_id) DO UPDATE SET role = excluded.role\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1153e5919d49589fa3ef29f936e7ae7b2e8eb9a9d3e72d9b8f351808ffacd96c"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM deck_classes WHERE deck_id = $1 AND class_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c2dae75f9ffc4bc894ac51d4487951b0522fcc69c7f0fbd3ec2101afb6c931b6"
+}

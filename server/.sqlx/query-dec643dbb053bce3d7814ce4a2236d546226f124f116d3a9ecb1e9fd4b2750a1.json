@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH RECURSIVE subtree(id) AS (\n            SELECT $1::bigint\n            UNION ALL\n            SELECT d.id FROM decks d JOIN subtree s ON d.parent_id = s.id\n        )\n        SELECT id as \"id!: i64\" FROM subtree ORDER BY id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!: i64",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "dec643dbb053bce3d7814ce4a2236d546226f124f116d3a9ecb1e9fd4b2750a1"
+}

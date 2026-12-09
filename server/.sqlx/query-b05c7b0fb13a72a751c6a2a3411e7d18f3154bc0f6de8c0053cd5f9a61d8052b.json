@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, field_names, sort_field, styling FROM note_types WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "field_names",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "sort_field",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "styling",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b05c7b0fb13a72a751c6a2a3411e7d18f3154bc0f6de8c0053cd5f9a61d8052b"
+}

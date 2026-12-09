@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO decks (school_id, title, description, parent_id, created_by, created_at,\n            new_per_day_mode, review_per_day_mode, new_per_day_override, review_per_day_override,\n            new_per_day_today_date, review_per_day_today_date)\n        VALUES ($1, $2, $3, $4, $5, $6, $7::text::limit_mode, $8::text::limit_mode, $9, $10, $11, $12)\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Timestamptz",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "519f01d110c7e348f53511393b982736e82cc79780bc367613b8a25a1ab744de"
+}

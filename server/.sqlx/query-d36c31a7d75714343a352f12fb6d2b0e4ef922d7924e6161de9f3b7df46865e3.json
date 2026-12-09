@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE decks SET review_per_day_mode = $1::text::limit_mode, review_per_day_override = $2, review_per_day_today_date = $3 WHERE id = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Date",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d36c31a7d75714343a352f12fb6d2b0e4ef922d7924e6161de9f3b7df46865e3"
+}

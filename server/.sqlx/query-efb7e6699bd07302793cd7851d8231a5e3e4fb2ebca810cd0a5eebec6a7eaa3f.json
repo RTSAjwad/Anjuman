@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE deck_options SET auto_advance_seconds_show_question = $1 WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "efb7e6699bd07302793cd7851d8231a5e3e4fb2ebca810cd0a5eebec6a7eaa3f"
+}
