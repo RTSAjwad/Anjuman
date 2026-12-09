@@ -128,6 +128,8 @@ export function StudyScreen() {
       counts={view.counts}
       busy={view.busy}
       studyError={view.study_error}
+      studyFrame={view.study_frame}
+      studyFrameError={view.study_frame_error}
       actionError={view.card_action_error}
       update={update}
     />

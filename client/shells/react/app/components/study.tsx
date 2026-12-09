@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import type { StudyCardView, StudyCountsView } from "shared_types/app";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { StudyCardView, StudyCountsView, StudyFrameView } from "shared_types/app";
 import {
   eventAnswer,
   eventStartStudy,
@@ -14,6 +14,7 @@ import {
   eventResetCard,
   eventNoteDelete,
   eventNoteDetailRequested,
+  eventStudyFrameRequested,
 } from "shared_types/app";
 import type { Event } from "shared_types/app";
 import { cn } from "~/lib/utils";
@@ -72,11 +73,22 @@ type StudyScreenProps = {
   counts: StudyCountsView;
   busy: boolean;
   studyError?: string | null;
+  studyFrame?: StudyFrameView | null;
+  studyFrameError?: string | null;
   actionError?: string | null;
   update: (event: Event) => void;
 };
 
-export function StudyScreen({ card, counts, busy, studyError, actionError, update }: StudyScreenProps) {
+export function StudyScreen({
+  card,
+  counts,
+  busy,
+  studyError,
+  studyFrame,
+  studyFrameError,
+  actionError,
+  update,
+}: StudyScreenProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {studyError ? (
@@ -88,7 +100,13 @@ export function StudyScreen({ card, counts, busy, studyError, actionError, updat
 
       <div className="flex min-h-0 flex-1 flex-col">
         {card ? (
-          <StudyCard key={String(card.card_id)} card={card} update={update} />
+          <StudyCard
+            key={String(card.card_id)}
+            card={card}
+            studyFrame={studyFrame ?? null}
+            studyFrameError={studyFrameError ?? null}
+            update={update}
+          />
         ) : busy ? (
           <p className="p-6 text-muted-foreground">Loading…</p>
         ) : (
@@ -127,9 +145,20 @@ function StudyDone({ update }: { update: (event: Event) => void }) {
   );
 }
 
-// A single study card: front (then revealed back) in a sandboxed iframe, with
-// "Show answer" / answer buttons pinned to the bottom.
-function StudyCard({ card, update }: { card: StudyCardView; update: (event: Event) => void }) {
+// A single study card. The core renders the sandboxed document (CSP, JS shim,
+// styling, absolute media URLs), so the shell only requests a side and hosts
+// the iframe — it must not rewrite or assemble card HTML itself.
+function StudyCard({
+  card,
+  studyFrame,
+  studyFrameError,
+  update,
+}: {
+  card: StudyCardView;
+  studyFrame: StudyFrameView | null;
+  studyFrameError: string | null;
+  update: (event: Event) => void;
+}) {
   const [revealed, setRevealed] = useState(false);
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === "dark";
@@ -140,20 +169,85 @@ function StudyCard({ card, update }: { card: StudyCardView; update: (event: Even
     return secs === undefined ? "" : formatInterval(secs);
   };
 
-  const srcdoc = useMemo(
-    () => cardHtml(revealed ? card.back : card.front, card.styling, isDark),
-    [revealed, card.back, card.front, card.styling, isDark],
-  );
+  const side = revealed ? "back" : "front";
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const requested = useRef<string | null>(null);
+  const inFlight = useRef<string | null>(null);
+
+  // A frame arriving satisfies the in-flight request (the core may clear
+  // `study_frame` at the start of a request, so we must not treat that null as
+  // "re-request" while one is already pending).
+  useEffect(() => {
+    if (studyFrame !== null) inFlight.current = null;
+  }, [studyFrame]);
+
+  // Ask the core for the current (card, side, theme) document. Re-request when
+  // any of those change, or when the core clears the frame (card advance /
+  // StudyStarted) between requests.
+  useEffect(() => {
+    const key = `${card.card_id}:${side}:${isDark ? "dark" : "light"}`;
+    if (studyFrame !== null && requested.current === key) return;
+    if (inFlight.current === key) return;
+    requested.current = key;
+    inFlight.current = key;
+    update(eventStudyFrameRequested(card.card_id, side, isDark));
+  }, [card.card_id, side, isDark, studyFrame, update]);
+
+  // Narrow host-side bridge for the sandbox. The frame has an opaque origin, so
+  // validate the sender via `event.source` rather than `event.origin`.
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      const win = iframeRef.current?.contentWindow;
+      if (!win || event.source !== win) return;
+      const data = event.data as { type?: unknown; cmd?: unknown; message?: unknown } | null;
+      if (!data || typeof data.type !== "string") return;
+
+      switch (data.type) {
+        case "anki:ready":
+        case "anki:rendered":
+        case "anki:resize":
+          // The iframe fills the panel, so no host-side sizing is needed.
+          break;
+        case "anki:error":
+          // Template-script error: warn (not `console.error`, which the smoke
+          // harness treats as a failure).
+          console.warn("Card script error:", data.message);
+          break;
+        case "anki:pycmd": {
+          const cmd = typeof data.cmd === "string" ? data.cmd : "";
+          // Add-on-less allowlist: reveal on "ans"; `play:<name>` is media
+          // (core-owned) and every other/add-on command is a no-op.
+          if (cmd === "ans") setRevealed(true);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <iframe
-        className="w-full min-h-0 flex-1 border-none"
-        style={{ backgroundColor: isDark ? NIGHT_MODE_CANVAS : "#ffffff" }}
-        sandbox=""
-        srcDoc={srcdoc}
-        title="Study card"
-      />
+      {studyFrame ? (
+        <iframe
+          ref={iframeRef}
+          className="w-full min-h-0 flex-1 border-none"
+          style={{ backgroundColor: isDark ? NIGHT_MODE_CANVAS : "#ffffff" }}
+          sandbox={studyFrame.sandbox}
+          srcDoc={studyFrame.srcdoc}
+          title="Study card"
+        />
+      ) : (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center">
+          {studyFrameError ? (
+            <p className="text-sm text-destructive">{studyFrameError}</p>
+          ) : (
+            <p className="text-sm text-muted-foreground">Loading card…</p>
+          )}
+        </div>
+      )}
       <div className="flex shrink-0 justify-center gap-2 px-6 py-4">
         {revealed ? (
           <div className="flex flex-wrap justify-center gap-2">
@@ -326,33 +420,9 @@ export function StudyControls({
   );
 }
 
-// The night-mode canvas color. Shared between the card's own body/.card background
-// and the <iframe> host background so the pre-paint chrome colour matches exactly —
-// avoiding a dark-flash during the iframe reload between cards.
+// Pre-paint host background behind the iframe, matching Anki's night canvas so
+// there's no flash before the core-provided document paints.
 const NIGHT_MODE_CANVAS = "#1f1f1f";
-const NIGHT_MODE_FG = "#e5e5e5";
-
-// Built-in night-mode base (Anki parity). Applied on top of the author's
-// `styling` so every card gets a dark canvas + light foreground when the app is
-// dark, even if the note type defines no `.nightMode` rule. Only LaTeX and
-// drawings are inverted — never arbitrary images.
-//
-// `body.nightMode .card` (specificity 0,1,1) beats the seed note type's plain
-// `.card { background-color: white; color: black }` (0,1,0) so the default card
-// doesn't stay white — while an author's explicit `.card.nightMode` /
-// `.nightMode …` override (higher specificity) still wins.
-const NIGHT_MODE_BASE = `
-body.nightMode { background-color: ${NIGHT_MODE_CANVAS}; color: ${NIGHT_MODE_FG}; }
-body.nightMode .card { background-color: ${NIGHT_MODE_CANVAS}; color: ${NIGHT_MODE_FG}; }
-.nightMode .latex { filter: invert(100%); }
-.nightMode img.drawing { filter: invert(1) hue-rotate(180deg); }
-`;
-
-function cardHtml(body: string, styling: string, nightMode: boolean): string {
-  const bodyClass = nightMode ? ' class="nightMode"' : "";
-  const nightCss = nightMode ? `<style>${NIGHT_MODE_BASE}</style>` : "";
-  return `<!DOCTYPE html><html><head><meta charset="utf-8" /><style>${styling}</style>${nightCss}</head><body${bodyClass}>${body}</body></html>`;
-}
 
 // Anki interval-unit notation: <1m → "Ns", minutes, hours, days, months, years.
 export function formatInterval(seconds: bigint): string {

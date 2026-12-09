@@ -231,6 +231,24 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await expect(page.getByText("Answer buttons")).toBeVisible()
   await shot(page, "student-stats")
 
+  // Study card frame: the core renders the sandboxed document; the shell hosts
+  // it and bridges the narrow pycmd channel.
+  await openNav(page, "Decks")
+  await page.getByRole("tab", { name: "Decks" }).click()
+  await page.getByRole("button", { name: "Biology 101", exact: true }).first().click()
+  const cardFrame = page.locator('iframe[title="Study card"]')
+  await expect(cardFrame).toBeVisible({ timeout: 20_000 })
+  await expect(cardFrame).toHaveAttribute("sandbox", /allow-scripts/)
+  await expect(cardFrame).toHaveAttribute("srcdoc", /<html/i)
+  const cardBody = page.frameLocator('iframe[title="Study card"]').locator("body")
+  await expect(cardBody).toContainText(/\S/)
+
+  // Reveal requests the back side through the same frame channel.
+  await page.getByRole("button", { name: "Show answer", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Again", exact: true })).toBeVisible()
+  await expect(cardBody).toContainText(/\S/)
+  await shot(page, "student-study")
+
   // The Dashboard nav item is gated on can_view_dashboard (teacher/admin only).
   const target = page.getByRole("button", { name: "Dashboard", exact: true })
   if ((await target.count()) === 0 || !(await target.first().isVisible())) {
