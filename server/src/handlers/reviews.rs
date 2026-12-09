@@ -254,6 +254,22 @@ pub async fn apply_review(
     rating: i32,
     response_time_ms: Option<i64>,
 ) -> Result<ReviewedCardState, (StatusCode, &'static str)> {
+    apply_review_at(db, student_id, card_id, rating, response_time_ms, Utc::now()).await
+}
+
+/// Like [`apply_review`], but with an explicit review timestamp. Used by the
+/// smoke-test fixture (`smoke_seed`) to replay historical study — spread across
+/// days and hours — through the exact same scheduler + snapshot path, so
+/// `interval_before`/`stability_before` and `reviewed_at` reflect the simulated
+/// timeline rather than the wall clock.
+pub async fn apply_review_at(
+    db: &sqlx::PgPool,
+    student_id: i64,
+    card_id: i64,
+    rating: i32,
+    response_time_ms: Option<i64>,
+    now: DateTime<Utc>,
+) -> Result<ReviewedCardState, (StatusCode, &'static str)> {
     if !(1..=4).contains(&rating) {
         return Err((StatusCode::BAD_REQUEST, "Rating must be between 1 and 4"));
     }
@@ -296,8 +312,6 @@ pub async fn apply_review(
         learning_steps,
         relearning_steps,
     );
-
-    let now = Utc::now();
 
     // Calculate elapsed days since last review.
     let elapsed_days = if let Some(last_reviewed) = current.last_reviewed_at {

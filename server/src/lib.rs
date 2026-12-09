@@ -20,6 +20,7 @@ pub mod openapi;
 pub mod permissions;
 pub mod routes;
 pub mod sandbox;
+pub mod smoke_seed;
 pub mod state;
 pub mod tags;
 

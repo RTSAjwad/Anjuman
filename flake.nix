@@ -148,7 +148,7 @@
                 text = ''
                   export DATABASE_URL="''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}"
                   export SQLX_OFFLINE="''${SQLX_OFFLINE:-true}"
-                  exec cargo run --manifest-path server/Cargo.toml "$@"
+                  exec cargo run --manifest-path server/Cargo.toml -- "$@"
                 '';
               };
             in "${run}/bin/anjuman-server";
@@ -167,11 +167,30 @@
                   export DATABASE_URL="''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}"
                   export ANJUMAN_MEDIA_DIR="''${ANJUMAN_MEDIA_DIR:-data/media}"
                   export SQLX_OFFLINE="''${SQLX_OFFLINE:-true}"
-                  exec cargo run --manifest-path server/Cargo.toml --bin seed_sim "$@"
+                  exec cargo run --manifest-path server/Cargo.toml --bin seed_sim -- "$@"
                 '';
               };
             in "${run}/bin/anjuman-seed";
             meta.description = "Seed a simulated school + one year of study (pass --reset to rebuild)";
+          };
+
+          # `nix run .#seed-smoke` — seed the smoke-test fixture: deck 1
+          # ("Biology 101") + ~75 days of Alice's FSRS history for the stats
+          # smoke suite (separate from the full `.#seed` simulation).
+          seed-smoke = {
+            type = "app";
+            program = let
+              run = pkgs.writeShellApplication {
+                name = "anjuman-seed-smoke";
+                runtimeInputs = server-packages;
+                text = ''
+                  export DATABASE_URL="''${DATABASE_URL:-postgres://127.0.0.1:5432/anjuman}"
+                  export SQLX_OFFLINE="''${SQLX_OFFLINE:-true}"
+                  exec cargo run --manifest-path server/Cargo.toml --bin seed_smoke -- "$@"
+                '';
+              };
+            in "${run}/bin/anjuman-seed-smoke";
+            meta.description = "Seed the smoke-test fixture (Biology 101 + Alice's reviews)";
           };
 
           # `nix run .#client` — serve the React shell. Installs deps, rebuilds

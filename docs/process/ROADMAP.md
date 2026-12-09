@@ -3443,6 +3443,13 @@ Phase 7 uses synthetic `.apkg` fixtures generated at test time.
       allowlist, shim exposes only the documented API, CSP precedes scripts.
 - [x] **Simulator determinism** verified on a scratch DB — two `--reset` runs with
       the same seed are identical; no-reset re-run is a no-op (US-12.6).
+- [x] **Smoke-test fixture** (`nix run .#seed-smoke`, `server/src/smoke_seed.rs`):
+      idempotently ensures school 1 / deck 1 ("Biology 101") / Alice + its 10
+      cards, then replays ~75 days of FSRS study through `apply_review_at` (the
+      real scheduler + snapshot path), guaranteeing ≥1 review today, reviews
+      spread across days/hours, mixed ratings, and review-state cards with an
+      interval ≥ 1. Fixed-seed; `--reset` rebuilds only Alice's history for
+      those cards. Supports the shell's stats smoke suite.
 - [ ] **Browser security tests** (Playwright, shell): template JS cannot reach the
       host/storage/network; the import flow renders against simulated stats.
       → shell agent scope (Phase 8).
