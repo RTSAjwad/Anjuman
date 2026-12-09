@@ -36,6 +36,8 @@ Stories in `ROADMAP.md` are derived from them.
 | [`client/ARCHITECTURE.md`](./client/ARCHITECTURE.md) | Client design rationale (core-first, thin shells, FFI boundaries). |
 | [`client/CLIENT.md`](./client/CLIENT.md) | Client-specific version pinning and gotchas. |
 | [`client/SHELLS.md`](./client/SHELLS.md) | The shell implementation guide (capability + effect-resolve patterns). |
+| [`client/STATS_DECISIONS.md`](./client/STATS_DECISIONS.md) | Recorded decisions/approximations for the Anki-parity stats cards. |
+| [`client/IMPORT_AND_SEED_PLAN.md`](./client/IMPORT_AND_SEED_PLAN.md) | Plan for the lossless Anki `.apkg` importer + one-year simulated-school seed. |
 | [`../client/README.md`](../client/README.md) | Client build/run/prerequisites quick reference. |
 
 ## Architecture decision records (ADRs)
