@@ -180,6 +180,16 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
 
   // --- Deck manage dialog ---
   await openNav(page, "Decks")
+
+  // Import deck affordance (teachers/admins): visible, and opens the dialog.
+  await expect(page.getByRole("button", { name: "Import deck" })).toBeVisible()
+  await page.getByRole("button", { name: "Import deck" }).click()
+  await expect(page.getByRole("heading", { name: "Import deck" })).toBeVisible()
+  await expect(page.getByText(/Maximum upload size is 512 MiB/)).toBeVisible()
+  await shot(page, "teacher-import-deck")
+  await page.getByRole("button", { name: "Cancel", exact: true }).click()
+  await expect(page.getByRole("heading", { name: "Import deck" })).toHaveCount(0)
+
   const actions = page.locator('button[aria-label^="Actions for "]')
   await expect(actions.first()).toBeVisible()
   await actions.first().click()
@@ -193,6 +203,9 @@ test("teacher: stats + dashboard + deck-manage render cleanly", async ({ page },
 test("student: own stats work; dashboard nav hidden", async ({ page }, info) => {
   const errs = track(page)
   await loginAs(page, "Student")
+
+  // Students cannot author decks, so the Import deck affordance is hidden.
+  await expect(page.getByRole("button", { name: "Import deck" })).toHaveCount(0)
 
   await page.getByRole("tab", { name: "Stats" }).click()
   await expect(page.getByText("Answer buttons")).toBeVisible()

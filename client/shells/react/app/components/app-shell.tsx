@@ -61,6 +61,7 @@ import { StudyCountBadges, StudyControls } from "./study";
 import { LoginScreen } from "./login-screen";
 import { ThemeSelector } from "./theme-selector";
 import { CreateDeck } from "./deck-create-dialog";
+import { ImportDeck } from "./import-deck-dialog";
 import { SettingsDialog } from "./settings-dialog";
 
 export function AppShell() {
@@ -198,7 +199,14 @@ function ShellView({ view, update }: { view: ViewModel; update: (e: Event) => vo
                 </BreadcrumbList>
               </Breadcrumb>
               {canManageDecks ? (
-                <CreateDeck decks={view.decks} update={update} />
+                <>
+                  <CreateDeck decks={view.decks} update={update} />
+                  <ImportDeck
+                    importResult={view.import_result ?? null}
+                    importError={view.import_error ?? null}
+                    update={update}
+                  />
+                </>
               ) : null}
             </>
           ) : route === "Cards" || route === "Notes" ? (
