@@ -803,6 +803,8 @@ function ReviewCountsCard({ stats, range, onRange, mode, onMode }: {
   )
 }
 
+// Interpretations/approximations for these stats cards are recorded in
+// docs/client/STATS_DECISIONS.md.
 type StatBucketInput = { value: bigint | number; count: bigint | number }
 
 function statMap(buckets: readonly StatBucketInput[]): Map<number, number> {
@@ -871,6 +873,9 @@ const distConfig = {
 type DistMode = "month" | "p50" | "p95" | "all"
 type DistKind = "interval" | "stability"
 
+// Anki `IntervalRange`: Month = values ≤ 30; 50% = up to the median; 95% = up to
+// p95; All = max. (Axis starts at 0 — this is "up to", not a central band, unlike
+// Difficulty/Retrievability.)
 function distRangeMax(map: Map<number, number>, mode: DistMode): number {
   const keys = [...map.keys()]
   const maxV = keys.length > 0 ? Math.max(...keys) : 0
@@ -909,7 +914,7 @@ function DistributionRangeCard({ title, description, buckets, kind }: {
   buckets: readonly StatBucketInput[] | null
   kind: DistKind
 }) {
-  const [mode, setMode] = useState<DistMode>("month")
+  const [mode, setMode] = useState<DistMode>("month") // default: 1M
   const map = buckets ? statMap(buckets) : new Map<number, number>()
   const maxV = distRangeMax(map, mode)
   const domain = niceBinDomain(0, Math.max(1, maxV), Math.min(70, Math.max(1, maxV)))
@@ -1441,7 +1446,7 @@ function RetrievabilityTooltip({ active, payload }: { active?: boolean; payload?
 // cards with a memory state, coloured red→green, over 50%/95%/100%/all ranges,
 // with average + estimated total knowledge in the footer.
 function RetrievabilityCard({ stats }: { stats: RetrievabilityStatsView | null }) {
-  const [mode, setMode] = useState<PctMode>("p100")
+  const [mode, setMode] = useState<PctMode>("p100") // default: 100%
   const bars = stats ? buildRetrievabilityBars(stats, mode) : []
   const hasData = bars.some((b) => b.count > 0)
   const average = stats ? stats.average : 0
@@ -1514,7 +1519,7 @@ function DifficultyTooltip({ active, payload }: { active?: boolean; payload?: an
 // Anki's Card difficulty: percent histogram (RdYlGn), 50%/95%/100%/All ranges,
 // median difficulty as a percentage beneath.
 function DifficultyCard({ stats }: { stats: IntervalStatsView | null }) {
-  const [mode, setMode] = useState<PctMode>("p100")
+  const [mode, setMode] = useState<PctMode>("p100") // default: 100%
   const map = new Map<number, number>()
   if (stats) {
     for (const b of stats.difficulty_percent_distribution) {
