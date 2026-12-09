@@ -170,28 +170,37 @@ function StudyCard({
   };
 
   const side = revealed ? "back" : "front";
+  const requestKey = `${card.card_id}:${side}:${isDark ? "dark" : "light"}`;
+  // The core tags each frame with its request, so a late response for a
+  // previous side/card/theme can be dropped instead of briefly painted.
+  const frameMatches =
+    studyFrame !== null &&
+    studyFrame.card_id === card.card_id &&
+    studyFrame.side === side &&
+    studyFrame.night === isDark;
+  const frame = frameMatches ? studyFrame : null;
+
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const requested = useRef<string | null>(null);
   const inFlight = useRef<string | null>(null);
 
-  // A frame arriving satisfies the in-flight request (the core may clear
-  // `study_frame` at the start of a request, so we must not treat that null as
-  // "re-request" while one is already pending).
+  // A matching frame satisfies the in-flight request (the core may clear
+  // `study_frame` at the start of a request, so a null must not re-request
+  // while one is already pending).
   useEffect(() => {
-    if (studyFrame !== null) inFlight.current = null;
-  }, [studyFrame]);
+    if (frameMatches) inFlight.current = null;
+  }, [frameMatches]);
 
   // Ask the core for the current (card, side, theme) document. Re-request when
   // any of those change, or when the core clears the frame (card advance /
   // StudyStarted) between requests.
   useEffect(() => {
-    const key = `${card.card_id}:${side}:${isDark ? "dark" : "light"}`;
-    if (studyFrame !== null && requested.current === key) return;
-    if (inFlight.current === key) return;
-    requested.current = key;
-    inFlight.current = key;
+    if (frameMatches && requested.current === requestKey) return;
+    if (inFlight.current === requestKey) return;
+    requested.current = requestKey;
+    inFlight.current = requestKey;
     update(eventStudyFrameRequested(card.card_id, side, isDark));
-  }, [card.card_id, side, isDark, studyFrame, update]);
+  }, [frameMatches, requestKey, card.card_id, side, isDark, update]);
 
   // Narrow host-side bridge for the sandbox. The frame has an opaque origin, so
   // validate the sender via `event.source` rather than `event.origin`.
@@ -230,13 +239,13 @@ function StudyCard({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {studyFrame ? (
+      {frame ? (
         <iframe
           ref={iframeRef}
           className="w-full min-h-0 flex-1 border-none"
           style={{ backgroundColor: isDark ? NIGHT_MODE_CANVAS : "#ffffff" }}
-          sandbox={studyFrame.sandbox}
-          srcDoc={studyFrame.srcdoc}
+          sandbox={frame.sandbox}
+          srcDoc={frame.srcdoc}
           title="Study card"
         />
       ) : (
