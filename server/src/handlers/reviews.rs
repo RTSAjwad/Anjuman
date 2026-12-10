@@ -690,6 +690,9 @@ pub async fn set_flag(
         return Err((StatusCode::BAD_REQUEST, "Flag must be between 0 and 7"));
     }
 
+    // Authorize: the caller must be able to study the card's deck.
+    crate::handlers::card_mod::require_card_study(&state.db, card_id, &claims).await?;
+
     // Ensure a state row exists so flags work on never-studied cards too.
     sqlx::query!(
         "INSERT INTO student_card_states (student_id, card_id, state, stability, difficulty, reps, lapses) VALUES ($1, $2, 'new', 0.0, 0.0, 0, 0) ON CONFLICT (student_id, card_id) DO NOTHING",

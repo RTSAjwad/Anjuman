@@ -339,19 +339,28 @@ pub async fn create_note(
     Ok((StatusCode::CREATED, Json(note)))
 }
 
-/// Build a comma-separated integer list into an `IN (...)` clause fragment (empty
-/// string when the input is empty). All values come from parsed i64s — safe.
-fn in_clause(column: &str, csv: &str) -> String {
-    let vals: Vec<&str> = csv
+/// Build a comma-separated integer list into an `IN (...)` clause fragment.
+/// Parses each value as `i64` and returns `400 Bad Request` on a non-integer, so
+/// untrusted CSV input is never interpolated verbatim.
+fn in_clause_i64(column: &str, csv: &str) -> Result<String, (StatusCode, &'static str)> {
+    let vals: Vec<i64> = csv
         .split(',')
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .collect();
+        .map(|s| {
+            s.parse::<i64>()
+                .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid integer filter"))
+        })
+        .collect::<Result<_, _>>()?;
     if vals.is_empty() {
-        String::new()
-    } else {
-        format!("AND {column} IN ({})", vals.join(","))
+        return Ok(String::new());
     }
+    let joined = vals
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    Ok(format!("AND {column} IN ({joined})"))
 }
 
 /// Build a WHERE fragment for comma-separated tag-name filters. A note matches
@@ -389,23 +398,31 @@ pub async fn list_notes(
     let per_page = params.per_page.max(1).min(100);
     let offset = (page - 1) * per_page;
 
-    let deck_in = in_clause("c.deck_id", &params.deck_id);
-    let note_type_in = in_clause("n.note_type_id", &params.note_type_id);
+    let deck_in = in_clause_i64("c.deck_id", &params.deck_id)?;
+    let note_type_in = in_clause_i64("n.note_type_id", &params.note_type_id)?;
     let tag_filter = tag_where(&params.tag);
-    let q_filter = params
+    // Parameterize the free-text search (escape LIKE metacharacters so user
+    // input matches literally) — never interpolate it. `$4` is always bound.
+    let q_param: Option<String> = params
         .q
-        .as_ref()
-        .filter(|s| !s.trim().is_empty())
-        .map(|q| format!("AND n.fields_json::text ILIKE '%{}%'", q.trim()))
-        .unwrap_or_default();
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|q| {
+            let escaped = q
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("%{escaped}%")
+        });
+    let q_filter = "AND ($4::text IS NULL OR n.fields_json::text ILIKE $4 ESCAPE '\\')";
     let order = note_sort_clause(&params.sort);
 
     // Visibility: owner/collaborator of a note's decks (admins held to the same
     // rule). Each note may span multiple decks via its cards.
     let base_from = "FROM notes n JOIN note_types nt ON nt.id = n.note_type_id JOIN cards c ON c.note_id = n.id JOIN decks d ON d.id = c.deck_id LEFT JOIN deck_collaborators dc ON dc.deck_id = d.id";
     let base_where = format!(
-        "WHERE d.school_id = $1 AND (d.created_by = $2 OR dc.user_id = $3) {} {} {} {}",
-        deck_in, note_type_in, q_filter, tag_filter
+        "WHERE d.school_id = $1 AND (d.created_by = $2 OR dc.user_id = $3) {q_filter} {deck_in} {note_type_in} {tag_filter}"
     );
 
     // Count distinct notes (a note with cards in multiple decks must not be
@@ -415,6 +432,7 @@ pub async fn list_notes(
         .bind(claims.school_id)
         .bind(claims.sub)
         .bind(claims.sub)
+        .bind(q_param.as_deref())
         .fetch_one(&state.db)
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
@@ -430,6 +448,7 @@ pub async fn list_notes(
         .bind(claims.school_id)
         .bind(claims.sub)
         .bind(claims.sub)
+        .bind(q_param.as_deref())
         .fetch_all(&state.db)
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;

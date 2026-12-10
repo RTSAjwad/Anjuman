@@ -234,19 +234,28 @@ fn deck_path(
     segments.join("::")
 }
 
-/// Build a comma-separated integer list into an `IN (...)` clause.
-/// Returns empty string if the input is empty.
-fn in_clause(column: &str, csv: &str) -> String {
-    let vals: Vec<&str> = csv
+/// Build a comma-separated integer list into an `IN (...)` clause fragment.
+/// Parses each value as `i64` and returns `400 Bad Request` on a non-integer, so
+/// untrusted CSV input is never interpolated verbatim.
+fn in_clause_i64(column: &str, csv: &str) -> Result<String, (StatusCode, &'static str)> {
+    let vals: Vec<i64> = csv
         .split(',')
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .collect();
+        .map(|s| {
+            s.parse::<i64>()
+                .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid integer filter"))
+        })
+        .collect::<Result<_, _>>()?;
     if vals.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
-    // All values come from our own parsing of i64 strings — safe to interpolate.
-    format!("AND {} IN ({})", column, vals.join(","))
+    let joined = vals
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    Ok(format!("AND {column} IN ({joined})"))
 }
 
 /// Build a WHERE fragment for comma-separated state filters.
@@ -330,24 +339,40 @@ pub async fn browse_cards(
     let per_page = params.per_page.max(1).min(100);
     let offset = (page - 1) * per_page;
 
-    let deck_filter = in_clause("c.deck_id", &params.deck_id);
-    let note_type_filter = in_clause("n.note_type_id", &params.note_type_id);
-    let q_filter = params
+    let deck_filter = in_clause_i64("c.deck_id", &params.deck_id)?;
+    let note_type_filter = in_clause_i64("n.note_type_id", &params.note_type_id)?;
+    let flag_filter = in_clause_i64("scs.flag", &params.flag)?;
+    // Parameterize the free-text search (escape LIKE metacharacters so user
+    // input matches literally) — never interpolate it. `$3` is always bound.
+    let q_param: Option<String> = params
         .q
-        .as_ref()
-        .filter(|s| !s.trim().is_empty())
-        .map(|q| format!("AND n.fields_json::text LIKE '%{}%'", q.trim()))
-        .unwrap_or_default();
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|q| {
+            let escaped = q
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("%{escaped}%")
+        });
+    let q_filter = "AND ($3::text IS NULL OR n.fields_json::text LIKE $3 ESCAPE '\\')";
     let state_filter = state_where(&params.state);
     let status_filter = status_where(&params.status);
     let tag_filter = tag_where(&params.tag);
-    let flag_filter = in_clause("scs.flag", &params.flag);
     let order = sort_clause(&params.sort);
 
     let base_from = "FROM cards c JOIN notes n ON n.id = c.note_id JOIN decks d ON d.id = c.deck_id JOIN note_types nt ON nt.id = n.note_type_id LEFT JOIN student_card_states scs ON scs.card_id = c.id AND scs.student_id = $1";
+    // Visibility: the caller must own, collaborate on, or be a class member of
+    // the card's deck (the canonical "decks I can access" predicate — mirrors
+    // `stats::accessible_decks`). Without this, any school member (e.g. an admin
+    // with no grant) would see every card in the school.
     let base_where = format!(
-        "WHERE d.school_id = $2 {} {} {} {} {} {} {}",
-        deck_filter, note_type_filter, q_filter, state_filter, status_filter, tag_filter, flag_filter
+        "WHERE d.school_id = $2 \
+         AND (d.created_by = $1 \
+              OR EXISTS (SELECT 1 FROM deck_collaborators dc WHERE dc.deck_id = d.id AND dc.user_id = $1) \
+              OR EXISTS (SELECT 1 FROM deck_classes dcl JOIN class_members cm ON cm.class_id = dcl.class_id WHERE dcl.deck_id = d.id AND cm.user_id = $1)) \
+         {q_filter} {deck_filter} {note_type_filter} {state_filter} {status_filter} {tag_filter} {flag_filter}"
     );
 
     // Count
@@ -355,6 +380,7 @@ pub async fn browse_cards(
     let total: i64 = sqlx::query_scalar(&count_sql)
         .bind(claims.sub)
         .bind(claims.school_id)
+        .bind(q_param.as_deref())
         .fetch_one(&state.db)
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
@@ -368,6 +394,7 @@ pub async fn browse_cards(
     let rows: Vec<CardBrowserRow> = sqlx::query_as(&fetch_sql)
         .bind(claims.sub)
         .bind(claims.school_id)
+        .bind(q_param.as_deref())
         .fetch_all(&state.db)
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;

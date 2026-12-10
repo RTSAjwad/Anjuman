@@ -27,14 +27,78 @@ use crate::{auth::AuthUser, db_types::DbCardState, state::AppState};
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Resolve a card's deck and require the caller can **study** it (owner,
+/// collaborator, or class member). Prevents mutating a caller's per-card state
+/// by bare card id across decks/schools. Returns the deck id.
+pub(crate) async fn require_card_study(
+    db: &sqlx::PgPool,
+    card_id: i64,
+    claims: &crate::auth::Claims,
+) -> Result<i64, (StatusCode, &'static str)> {
+    let deck_id: Option<i64> = sqlx::query_scalar("SELECT deck_id FROM cards WHERE id = $1")
+        .bind(card_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    let deck_id = deck_id.ok_or((StatusCode::NOT_FOUND, "Card not found"))?;
+    crate::permissions::check_deck_studyable(db, deck_id, claims.school_id, claims).await?;
+    Ok(deck_id)
+}
+
+/// Like [`require_card_study`], but requires **manage/contribute** access to the
+/// card's deck (owner or collaborator) for destructive browser edits.
+pub(crate) async fn require_card_contribute(
+    db: &sqlx::PgPool,
+    card_id: i64,
+    claims: &crate::auth::Claims,
+) -> Result<i64, (StatusCode, &'static str)> {
+    let deck_id: Option<i64> = sqlx::query_scalar("SELECT deck_id FROM cards WHERE id = $1")
+        .bind(card_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    let deck_id = deck_id.ok_or((StatusCode::NOT_FOUND, "Card not found"))?;
+    crate::handlers::decks::check_deck_collaborator(db, deck_id, claims.school_id, claims).await?;
+    Ok(deck_id)
+}
+
+/// Require the caller can study **every** deck a note's cards are in, and that
+/// the note is in the caller's school. Returns `NOT_FOUND` for an unknown or
+/// foreign note. Used before bulk note-level edits.
+async fn require_note_study(
+    db: &sqlx::PgPool,
+    note_id: i64,
+    claims: &crate::auth::Claims,
+) -> Result<(), (StatusCode, &'static str)> {
+    let deck_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT c.deck_id FROM cards c \
+         JOIN notes n ON n.id = c.note_id \
+         JOIN note_types nt ON nt.id = n.note_type_id \
+         WHERE n.id = $1 AND nt.school_id = $2",
+    )
+    .bind(note_id)
+    .bind(claims.school_id)
+    .fetch_all(db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    if deck_ids.is_empty() {
+        return Err((StatusCode::NOT_FOUND, "Note not found"));
+    }
+    for deck_id in deck_ids {
+        crate::permissions::check_deck_studyable(db, deck_id, claims.school_id, claims).await?;
+    }
+    Ok(())
+}
+
 async fn ensure_card_state(
     db: &sqlx::PgPool,
-    student_id: i64,
+    claims: &crate::auth::Claims,
     card_id: i64,
 ) -> Result<(), (StatusCode, &'static str)> {
+    require_card_study(db, card_id, claims).await?;
     sqlx::query!(
         "INSERT INTO student_card_states (student_id, card_id, state, stability, difficulty, reps, lapses) VALUES ($1, $2, 'new', 0.0, 0.0, 0, 0) ON CONFLICT (student_id, card_id) DO NOTHING",
-        student_id,
+        claims.sub,
         card_id
     )
     .execute(db)
@@ -96,12 +160,14 @@ async fn fetch_note_card_ids(
     Ok(rows.into_iter().map(|r| r.card_id).collect())
 }
 
-/// Ensure `student_card_states` rows exist for every card of a note.
+/// Ensure `student_card_states` rows exist for every card of a note (after
+/// confirming the caller can access every deck the note spans).
 async fn ensure_note_card_states(
     db: &sqlx::PgPool,
-    student_id: i64,
+    claims: &crate::auth::Claims,
     note_id: i64,
 ) -> Result<(), (StatusCode, &'static str)> {
+    require_note_study(db, note_id, claims).await?;
     sqlx::query!(
         r#"
         INSERT INTO student_card_states
@@ -111,7 +177,7 @@ async fn ensure_note_card_states(
         WHERE c.note_id = $2
         ON CONFLICT (student_id, card_id) DO NOTHING
         "#,
-        student_id,
+        claims.sub,
         note_id
     )
     .execute(db)
@@ -151,7 +217,7 @@ pub async fn suspend(
     State(state): State<AppState>,
     Path(card_id): Path<i64>,
 ) -> Result<Json<CardModResponse>, (StatusCode, &'static str)> {
-    ensure_card_state(&state.db, claims.sub, card_id).await?;
+    ensure_card_state(&state.db, &claims, card_id).await?;
 
     // Suspending also clears any burial (buried + suspended are mutually
     // exclusive — a card is never both).
@@ -183,7 +249,7 @@ pub async fn unsuspend(
     State(state): State<AppState>,
     Path(card_id): Path<i64>,
 ) -> Result<Json<CardModResponse>, (StatusCode, &'static str)> {
-    ensure_card_state(&state.db, claims.sub, card_id).await?;
+    ensure_card_state(&state.db, &claims, card_id).await?;
 
     let result = sqlx::query!(
         "UPDATE student_card_states SET suspended = FALSE WHERE student_id = $1 AND card_id = $2",
@@ -218,7 +284,7 @@ pub async fn bury(
     Path(card_id): Path<i64>,
 ) -> Result<Json<CardModResponse>, (StatusCode, &'static str)> {
     let now = Utc::now();
-    ensure_card_state(&state.db, claims.sub, card_id).await?;
+    ensure_card_state(&state.db, &claims, card_id).await?;
 
     // Store "when buried" and the reason; the "still buried?" check
     // auto-expires the card once `now` passes the next day-start. Suspended
@@ -256,7 +322,7 @@ pub async fn unbury(
     Path(card_id): Path<i64>,
     Query(params): Query<UnburyQuery>,
 ) -> Result<Json<CardModResponse>, (StatusCode, &'static str)> {
-    ensure_card_state(&state.db, claims.sub, card_id).await?;
+    ensure_card_state(&state.db, &claims, card_id).await?;
 
     match params.reason.as_deref() {
         Some("user") => {
@@ -322,7 +388,7 @@ pub async fn reschedule(
         return Err((StatusCode::BAD_REQUEST, "Provide either due_at or days"));
     };
 
-    ensure_card_state(&state.db, claims.sub, card_id).await?;
+    ensure_card_state(&state.db, &claims, card_id).await?;
 
     // Matching Anki: manually rescheduling a card forces it into the review
     // state (queue 2) with the chosen due date. Step index is reset because
@@ -365,7 +431,7 @@ pub async fn suspend_note(
     State(state): State<AppState>,
     Path(note_id): Path<i64>,
 ) -> Result<Json<NoteModResponse>, (StatusCode, &'static str)> {
-    ensure_note_card_states(&state.db, claims.sub, note_id).await?;
+    ensure_note_card_states(&state.db, &claims, note_id).await?;
 
     // Suspending also clears burial (mutually exclusive).
     let result = sqlx::query!(
@@ -402,7 +468,7 @@ pub async fn unsuspend_note(
     State(state): State<AppState>,
     Path(note_id): Path<i64>,
 ) -> Result<Json<NoteModResponse>, (StatusCode, &'static str)> {
-    ensure_note_card_states(&state.db, claims.sub, note_id).await?;
+    ensure_note_card_states(&state.db, &claims, note_id).await?;
 
     let result = sqlx::query!(
         "UPDATE student_card_states SET suspended = FALSE WHERE student_id = $1 AND card_id IN (SELECT id FROM cards WHERE note_id = $2)",
@@ -439,7 +505,7 @@ pub async fn bury_note(
     Path(note_id): Path<i64>,
 ) -> Result<Json<NoteModResponse>, (StatusCode, &'static str)> {
     let now = Utc::now();
-    ensure_note_card_states(&state.db, claims.sub, note_id).await?;
+    ensure_note_card_states(&state.db, &claims, note_id).await?;
 
     // Bury only non-suspended cards (mutually exclusive).
     sqlx::query!(
@@ -476,7 +542,7 @@ pub async fn unbury_note(
     Path(note_id): Path<i64>,
     Query(params): Query<UnburyQuery>,
 ) -> Result<Json<NoteModResponse>, (StatusCode, &'static str)> {
-    ensure_note_card_states(&state.db, claims.sub, note_id).await?;
+    ensure_note_card_states(&state.db, &claims, note_id).await?;
 
     match params.reason.as_deref() {
         Some("user") => {
@@ -535,6 +601,8 @@ pub async fn move_card(
     Path(card_id): Path<i64>,
     Json(body): Json<MoveCardBody>,
 ) -> Result<Json<MoveCardResponse>, (StatusCode, &'static str)> {
+    // Authorize access to the card's *source* deck as well as the target.
+    require_card_contribute(&state.db, card_id, &claims).await?;
     // Validate the target deck exists in the same school and is accessible.
     let deck = sqlx::query!(
         "SELECT id FROM decks WHERE id = $1 AND school_id = $2",
@@ -590,6 +658,7 @@ pub async fn reset(
     State(state): State<AppState>,
     Path(card_id): Path<i64>,
 ) -> Result<Json<CardModResponse>, (StatusCode, &'static str)> {
+    require_card_contribute(&state.db, card_id, &claims).await?;
     // Reset the scheduling state in place, preserving `flag` (and any other
     // non-scheduling column) but clearing every scheduling signal. `state`
     // becomes 'new' — the authoritative "never studied" signal.
@@ -645,6 +714,7 @@ pub async fn reposition(
     Path(card_id): Path<i64>,
     Json(body): Json<RepositionBody>,
 ) -> Result<Json<RepositionResponse>, (StatusCode, &'static str)> {
+    require_card_contribute(&state.db, card_id, &claims).await?;
     let current = sqlx::query!(
         "SELECT c.id, scs.state::text as state \
          FROM cards c \
