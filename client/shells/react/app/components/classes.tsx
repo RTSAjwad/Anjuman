@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { ClassView, RosterView, UserSearchView, Event } from "shared_types/app"
 import {
   eventClassRosterRequested,
@@ -18,6 +18,7 @@ import { Textarea } from "~/components/ui/textarea"
 import { Label } from "~/components/ui/label"
 import { Badge } from "~/components/ui/badge"
 import { cn } from "~/lib/utils"
+import { Skeleton } from "~/components/ui/skeleton"
 import {
   ComboboxRoot,
   ComboboxInput,
@@ -50,28 +51,50 @@ type ScreenProps = {
 }
 
 export function ClassesScreen({ classes, selected, error, canManage, userSearch, userSearchError, update }: ScreenProps) {
+  // Show a skeleton until the first classes result lands. The route event fires
+  // the request before this mounts; the first render after it is the result.
+  const [loading, setLoading] = useState(classes.length === 0 && !error)
+  const seen = useRef(false)
+  useEffect(() => {
+    if (!seen.current) {
+      seen.current = true
+      return
+    }
+    setLoading(false)
+  }, [classes, error])
+
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
       <aside className="w-64 shrink-0 overflow-y-auto border-r p-3">
         {canManage ? <CreateClassDialog update={update} /> : null}
         {error ? <p className="mt-2 text-xs text-destructive">{error}</p> : null}
-        <ul className="mt-3 flex flex-col gap-0.5">
-          {classes.map((c) => (
-            <li key={String(c.id)}>
-              <button
-                type="button"
-                onClick={() => update(eventClassRosterRequested(c.id))}
-                className={cn(
-                  "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted",
-                  selected?.info.id === c.id && "bg-accent text-accent-foreground hover:bg-accent",
-                )}
-              >
-                <span className="truncate">{c.name}</span>
-                {c.archived ? <Badge variant="outline" className="text-xs">Archived</Badge> : null}
-              </button>
-            </li>
-          ))}
-        </ul>
+        {loading ? (
+          <div className="mt-3 flex flex-col gap-1.5">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <Skeleton key={i} className="h-8 w-full" />
+            ))}
+          </div>
+        ) : classes.length === 0 ? (
+          <p className="mt-3 text-sm text-muted-foreground">No classes yet.</p>
+        ) : (
+          <ul className="mt-3 flex flex-col gap-0.5">
+            {classes.map((c) => (
+              <li key={String(c.id)}>
+                <button
+                  type="button"
+                  onClick={() => update(eventClassRosterRequested(c.id))}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted",
+                    selected?.info.id === c.id && "bg-accent text-accent-foreground hover:bg-accent",
+                  )}
+                >
+                  <span className="truncate">{c.name}</span>
+                  {c.archived ? <Badge variant="outline" className="text-xs">Archived</Badge> : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </aside>
 
       <section className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4">

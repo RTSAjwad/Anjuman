@@ -32,6 +32,7 @@ import {
 } from "~/components/ui/table"
 import { Badge } from "~/components/ui/badge"
 import { cn } from "~/lib/utils"
+import { LoadingState } from "~/components/ui/spinner"
 
 // Human label for the dashboard "needs attention" reasons. The server emits
 // `"inactive_7d"` and `"low_retention"`.
@@ -94,6 +95,16 @@ export function DashboardScreen({
 
   if (!canViewDashboard) {
     return <p className="p-4 text-sm text-muted-foreground">You don't have access to the dashboard.</p>
+  }
+
+  if (!dashboard) {
+    return error ? (
+      <p className="p-4 text-sm text-destructive">{error}</p>
+    ) : (
+      <div className="flex h-full items-center justify-center">
+        <LoadingState label="Loading dashboard…" />
+      </div>
+    );
   }
 
   return (

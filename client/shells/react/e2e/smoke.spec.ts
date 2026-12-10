@@ -272,6 +272,7 @@ test("browser: columns + inspector + pagination", async ({ page }, info) => {
   const errs = track(page)
   await loginAs(page, "Teacher")
   await openNav(page, "Browser")
+  await expect(page.locator('[data-browser-loading="false"]')).toBeVisible()
 
   // Cards table: the rich column set is back (front preview + metadata).
   for (const name of [
@@ -302,6 +303,7 @@ test("browser: columns + inspector + pagination", async ({ page }, info) => {
 
   // Notes tab: its columns and inspector work too.
   await page.getByRole("tab", { name: "Notes", exact: true }).click()
+  await expect(page.locator('[data-browser-loading="false"]')).toBeVisible()
   await expect(page.getByRole("columnheader", { name: "Cards", exact: true })).toBeVisible()
   await expect(page.getByRole("columnheader", { name: "Tags", exact: true })).toBeVisible()
   await page.locator("tbody tr").first().click()
@@ -315,6 +317,7 @@ test("admin: browser is empty without deck access", async ({ page }, info) => {
   const errs = track(page)
   await loginAs(page, "Admin")
   await openNav(page, "Browser")
+  await expect(page.locator('[data-browser-loading="false"]')).toBeVisible()
 
   // The admin has no owner/collaborator/class grant on the fixture decks, so the
   // card browser must not leak cards (only /notes used to be scoped).
@@ -323,6 +326,7 @@ test("admin: browser is empty without deck access", async ({ page }, info) => {
 
   // Notes follow the same access rule.
   await page.getByRole("tab", { name: "Notes", exact: true }).click()
+  await expect(page.locator('[data-browser-loading="false"]')).toBeVisible()
   await expect(page.getByText("0 notes")).toBeVisible()
   await expect(page.getByText("No results.")).toBeVisible()
 

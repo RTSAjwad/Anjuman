@@ -63,6 +63,7 @@ import { ThemeSelector } from "./theme-selector";
 import { CreateDeck } from "./deck-create-dialog";
 import { ImportDeck } from "./import-deck-dialog";
 import { SettingsDialog } from "./settings-dialog";
+import { LoadingState } from "./ui/spinner";
 
 export function AppShell() {
   return (
@@ -76,7 +77,11 @@ function Layout() {
   const { view, update } = useCore();
 
   if (view === null) {
-    return <p className="p-4">Loading…</p>;
+    return (
+      <div className="flex min-h-dvh items-center justify-center">
+        <LoadingState label="Loading Anjuman…" />
+      </div>
+    );
   }
 
   return <ShellView view={view} update={update} />;

@@ -4,6 +4,7 @@ import type { DeckSummary } from "shared_types/app";
 import { eventOpenDeck, eventOpenDeckOptions } from "shared_types/app";
 import { cn } from "~/lib/utils";
 import { Card, CardContent } from "~/components/ui/card";
+import { Skeleton } from "~/components/ui/skeleton";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
@@ -79,6 +80,7 @@ function selfAndDescendantIds(deck: DeckSummary): bigint[] {
 type DeckTreeProps = {
   decks: DeckSummary[];
   error?: string | null;
+  loading: boolean;
   canManageDecks: boolean;
   onOpenDeck: (deckId: bigint) => void;
   onOpenOptions: (deckId: bigint) => void;
@@ -91,6 +93,7 @@ type DeckTreeProps = {
 export function DeckTree({
   decks,
   error,
+  loading,
   canManageDecks,
   onOpenDeck,
   onOpenOptions,
@@ -146,6 +149,40 @@ export function DeckTree({
     return (
       <Card>
         <CardContent className="text-destructive">{error}</CardContent>
+      </Card>
+    );
+  }
+
+  if (loading) {
+    return (
+      <Card className="min-w-[36rem] max-w-3xl !gap-0 !py-0">
+        <div
+          role="row"
+          className={cn(
+            "grid items-center gap-2 border-b px-3 py-1.5 text-xs font-medium text-muted-foreground",
+            ROW_GRID,
+          )}
+        >
+          <span>Deck</span>
+          <span className="text-center">New</span>
+          <span className="text-center">Learn</span>
+          <span className="text-center">Due</span>
+          <span aria-hidden="true" />
+        </div>
+        <div className="flex flex-col">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div
+              key={i}
+              className={cn("grid items-center gap-2 border-b px-3 py-1.5 last:border-b-0", ROW_GRID)}
+            >
+              <Skeleton className="h-5 w-48" />
+              <Skeleton className="mx-auto h-5 w-8" />
+              <Skeleton className="mx-auto h-5 w-8" />
+              <Skeleton className="mx-auto h-5 w-8" />
+              <Skeleton className="size-7 justify-self-end" />
+            </div>
+          ))}
+        </div>
       </Card>
     );
   }

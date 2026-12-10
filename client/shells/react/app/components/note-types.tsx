@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { NoteTypeView, TemplateView, Event } from "shared_types/app"
 import {
   eventNoteTypeSelect,
@@ -17,6 +17,7 @@ import { Input } from "~/components/ui/input"
 import { Textarea } from "~/components/ui/textarea"
 import { Label } from "~/components/ui/label"
 import { cn } from "~/lib/utils"
+import { Skeleton } from "~/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/components/ui/tabs"
 import {
   DropdownMenu,
@@ -77,6 +78,18 @@ export function NoteTypesScreen({ noteTypes, selected, error, canManage, update 
       ? (selected?.templates.find((t) => t.id === selectedTemplateId) ?? null)
       : null
 
+  // Show a skeleton until the first note-types result lands (the route event
+  // fires the request before this mounts).
+  const [loading, setLoading] = useState(noteTypes.length === 0 && !error)
+  const seen = useRef(false)
+  useEffect(() => {
+    if (!seen.current) {
+      seen.current = true
+      return
+    }
+    setLoading(false)
+  }, [noteTypes, error])
+
   function selectNoteType(nt: NoteTypeView) {
     update(eventNoteTypeSelect(nt.id))
     setSelectedTemplateId(nt.templates[0]?.id ?? null)
@@ -100,24 +113,34 @@ export function NoteTypesScreen({ noteTypes, selected, error, canManage, update 
       {/* Sidebar: note types as parents, templates as children with their own actions */}
       <aside className="w-64 shrink-0 overflow-y-auto border-r p-3">
         {error ? <p className="mt-2 text-xs text-destructive">{error}</p> : null}
-        <ul className="flex flex-col">
-          {noteTypes.map((nt) => (
-            <NoteTypeTreeNode
-              key={String(nt.id)}
-              noteType={nt}
-              selectedId={selected?.id ?? null}
-              selectedTemplateId={selectedTemplateId}
-              canManage={canManage}
-              onSelectNoteType={selectNoteType}
-              onSelectTemplate={selectTemplate}
-              onAddTemplate={() => setAddTemplateTarget(nt)}
-              onDuplicate={() => update(eventNoteTypeClone(nt.id))}
-              onDelete={() => setDeleteTarget(nt)}
-              onMoveTemplate={(index, dir) => moveTemplate(nt, index, dir)}
-              onDeleteTemplate={(templateId) => update(eventNoteTypeTemplateDelete(nt.id, templateId))}
-            />
-          ))}
-        </ul>
+        {loading ? (
+          <div className="flex flex-col gap-1.5">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <Skeleton key={i} className="h-8 w-full" />
+            ))}
+          </div>
+        ) : noteTypes.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No note types yet.</p>
+        ) : (
+          <ul className="flex flex-col">
+            {noteTypes.map((nt) => (
+              <NoteTypeTreeNode
+                key={String(nt.id)}
+                noteType={nt}
+                selectedId={selected?.id ?? null}
+                selectedTemplateId={selectedTemplateId}
+                canManage={canManage}
+                onSelectNoteType={selectNoteType}
+                onSelectTemplate={selectTemplate}
+                onAddTemplate={() => setAddTemplateTarget(nt)}
+                onDuplicate={() => update(eventNoteTypeClone(nt.id))}
+                onDelete={() => setDeleteTarget(nt)}
+                onMoveTemplate={(index, dir) => moveTemplate(nt, index, dir)}
+                onDeleteTemplate={(templateId) => update(eventNoteTypeTemplateDelete(nt.id, templateId))}
+              />
+            ))}
+          </ul>
+        )}
       </aside>
 
       {/* Panel 1: note type CRUD */}

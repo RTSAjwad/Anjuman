@@ -22,6 +22,7 @@ import { useTheme } from "~/lib/theme-provider";
 import { Button } from "~/components/ui/button";
 import { Badge } from "~/components/ui/badge";
 import { Input } from "~/components/ui/input";
+import { LoadingState, Spinner } from "~/components/ui/spinner";
 import {
   Dialog,
   DialogContent,
@@ -108,7 +109,7 @@ export function StudyScreen({
             update={update}
           />
         ) : busy ? (
-          <p className="p-6 text-muted-foreground">Loading…</p>
+          <LoadingState label="Loading…" />
         ) : (
           <StudyDone update={update} />
         )}
@@ -253,7 +254,10 @@ function StudyCard({
           {studyFrameError ? (
             <p className="text-sm text-destructive">{studyFrameError}</p>
           ) : (
-            <p className="text-sm text-muted-foreground">Loading card…</p>
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Spinner />
+              Loading card…
+            </div>
           )}
         </div>
       )}

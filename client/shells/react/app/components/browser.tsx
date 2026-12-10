@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { BrowserTableFeatures } from "~/lib/data-table-features";
 import { BrowserDataTable } from "./data-table";
@@ -82,6 +82,7 @@ import {
 } from "~/components/ui/dialog";
 import { ButtonGroup } from "~/components/ui/button-group";
 import { ChipInput } from "~/components/ui/chip-input";
+import { Spinner } from "~/components/ui/spinner";
 import { Separator } from "~/components/ui/separator";
 import { ChevronRight, Flag, Search, Pencil } from "lucide-react";
 import { formatInterval } from "./study";
@@ -170,6 +171,9 @@ export function BrowserScreen(props: BrowserScreenProps) {
   });
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [initialized, setInitialized] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const pending = useRef(false);
+  const loadingTimer = useRef<number | null>(null);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameId, setRenameId] = useState<bigint | null>(null);
   const [renameName, setRenameName] = useState("");
@@ -212,9 +216,40 @@ export function BrowserScreen(props: BrowserScreenProps) {
     );
   }
   function apply(page: number, f: FilterState = filter, status = statusFilter, tags = selectedTags) {
+    // Show a spinner over the table until the matching response lands. The
+    // fallback timer prevents a hung spinner if a response happens to look
+    // identical to the current one.
+    pending.current = true;
+    setLoading(true);
+    if (loadingTimer.current !== null) window.clearTimeout(loadingTimer.current);
+    loadingTimer.current = window.setTimeout(() => {
+      pending.current = false;
+      setLoading(false);
+    }, 5000);
     if (route === "Cards") update(eventCardsRequested(buildCardFilter(page, f, status, tags)));
     else update(eventNotesRequested(buildNoteFilter(page, f, tags)));
   }
+
+  // Clear the loading state when the list response changes (page/total/edges),
+  // or on an error. This effect must run before the mount effect below so the
+  // initial `apply` isn't immediately cleared.
+  const listSig =
+    route === "Cards"
+      ? `${props.cardPage}:${props.cardTotal}:${props.cards.length}:${props.cards[0]?.card_id ?? ""}:${props.cards[props.cards.length - 1]?.card_id ?? ""}`
+      : `${props.notePage}:${props.noteTotal}:${props.notes.length}:${props.notes[0]?.id ?? ""}:${props.notes[props.notes.length - 1]?.id ?? ""}`;
+  useEffect(() => {
+    if (!pending.current) return;
+    pending.current = false;
+    setLoading(false);
+    if (loadingTimer.current !== null) {
+      window.clearTimeout(loadingTimer.current);
+      loadingTimer.current = null;
+    }
+  }, [listSig, props.cardError, props.noteError, route]);
+
+  useEffect(() => () => {
+    if (loadingTimer.current !== null) window.clearTimeout(loadingTimer.current);
+  }, []);
 
   // Fetch the current view's data. Re-fires whenever the route changes (Cards ↔
   // Notes) so the newly-selected list is populated; note-types are fetched once.
@@ -421,8 +456,16 @@ export function BrowserScreen(props: BrowserScreenProps) {
 
       <div className="flex min-h-0 min-w-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+          <div
+            className="relative min-h-0 min-w-0 flex-1 overflow-auto"
+            data-browser-loading={loading ? "true" : "false"}
+          >
             {route === "Cards" ? <CardsTable {...props} /> : <NotesTable {...props} />}
+            {loading ? (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/60">
+                <Spinner className="size-5" />
+              </div>
+            ) : null}
           </div>
           <div className="flex shrink-0 items-center justify-between border-t bg-background px-4 py-2">
             <span className="text-sm text-muted-foreground">{total} {listLabel}</span>

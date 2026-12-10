@@ -42,6 +42,7 @@ export function DeckListScreen() {
           <DeckTree
             decks={view?.decks ?? []}
             error={view?.decks_error ?? null}
+            loading={!(view?.decks_loaded ?? false)}
             canManageDecks={view?.permissions.can_manage_decks ?? false}
             onOpenDeck={(id) => update(eventOpenDeck(id))}
             onOpenOptions={(id) => update(eventOpenDeckOptions(id))}
