@@ -311,6 +311,25 @@ test("browser: columns + inspector + pagination", async ({ page }, info) => {
   await assertClean(info, errs)
 })
 
+test("admin: browser is empty without deck access", async ({ page }, info) => {
+  const errs = track(page)
+  await loginAs(page, "Admin")
+  await openNav(page, "Browser")
+
+  // The admin has no owner/collaborator/class grant on the fixture decks, so the
+  // card browser must not leak cards (only /notes used to be scoped).
+  await expect(page.getByText("0 cards")).toBeVisible()
+  await expect(page.getByText("No results.")).toBeVisible()
+
+  // Notes follow the same access rule.
+  await page.getByRole("tab", { name: "Notes", exact: true }).click()
+  await expect(page.getByText("0 notes")).toBeVisible()
+  await expect(page.getByText("No results.")).toBeVisible()
+
+  await shot(page, "admin-browser-empty")
+  await assertClean(info, errs)
+})
+
 test("preferences dialog populates from the server and saves", async ({ page }, info) => {
   const errs = track(page)
   await loginAs(page, "Teacher")
