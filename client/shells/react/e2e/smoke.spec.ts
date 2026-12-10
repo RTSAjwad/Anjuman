@@ -268,6 +268,49 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await assertClean(info, errs)
 })
 
+test("browser: columns + inspector + pagination", async ({ page }, info) => {
+  const errs = track(page)
+  await loginAs(page, "Teacher")
+  await openNav(page, "Browser")
+
+  // Cards table: the rich column set is back (front preview + metadata).
+  for (const name of [
+    "Card",
+    "Deck",
+    "Note type",
+    "Card type",
+    "Sort field",
+    "Tags",
+    "State",
+    "Due",
+    "Position",
+    "Status",
+    "Flag",
+  ]) {
+    await expect(page.getByRole("columnheader", { name, exact: true })).toBeVisible()
+  }
+
+  // Pagination/footer is present (pinned below the table area).
+  await expect(page.getByText(/\d+ cards/)).toBeVisible()
+
+  // Selecting a row shows the card inspector (preview + scheduling) and the note
+  // fields/tags editor.
+  await page.locator("tbody tr").first().click()
+  await expect(page.getByRole("heading", { name: "Card", exact: true })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Note Details", exact: true })).toBeVisible()
+  await shot(page, "teacher-browser-cards")
+
+  // Notes tab: its columns and inspector work too.
+  await page.getByRole("tab", { name: "Notes", exact: true }).click()
+  await expect(page.getByRole("columnheader", { name: "Cards", exact: true })).toBeVisible()
+  await expect(page.getByRole("columnheader", { name: "Tags", exact: true })).toBeVisible()
+  await page.locator("tbody tr").first().click()
+  await expect(page.getByRole("heading", { name: "Note Details", exact: true })).toBeVisible()
+  await shot(page, "teacher-browser-notes")
+
+  await assertClean(info, errs)
+})
+
 test("preferences dialog populates from the server and saves", async ({ page }, info) => {
   const errs = track(page)
   await loginAs(page, "Teacher")

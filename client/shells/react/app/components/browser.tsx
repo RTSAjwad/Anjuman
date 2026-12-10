@@ -419,12 +419,12 @@ export function BrowserScreen(props: BrowserScreenProps) {
         {error ? <p className="mt-2 text-xs text-destructive">Could not load {listLabel}: {error}</p> : null}
       </aside>
 
-      <div className="flex min-h-0 flex-1">
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 overflow-auto">
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="min-h-0 min-w-0 flex-1 overflow-auto">
             {route === "Cards" ? <CardsTable {...props} /> : <NotesTable {...props} />}
           </div>
-          <div className="flex items-center justify-between border-t px-4 py-2">
+          <div className="flex shrink-0 items-center justify-between border-t bg-background px-4 py-2">
             <span className="text-sm text-muted-foreground">{total} {listLabel}</span>
             <Pagination className="w-auto">
               <PaginationContent>
@@ -684,12 +684,38 @@ function TagFilterNode({
   );
 }
 
+// `front`/`back` arrive as server-rendered HTML (they include the `.card`
+// wrapper). The table and inspector are plain-text views; strip tags there. The
+// full rendered card lives on the study screen.
+function plainText(html: string): string {
+  return html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+
 const cardColumns: ColumnDef<BrowserTableFeatures, CardBrowserView>[] = [
-  { accessorKey: "sort_field", header: "Sort field", cell: ({ getValue }) => (getValue() as string | null) ?? "" },
+  {
+    accessorKey: "front",
+    header: "Card",
+    cell: ({ getValue }) => {
+      const text = plainText((getValue() as string) ?? "");
+      return (
+        <span className="block max-w-[22rem] truncate" title={text}>
+          {text}
+        </span>
+      );
+    },
+  },
+  { accessorKey: "deck_path", header: "Deck" },
+  { accessorKey: "note_type_name", header: "Note type" },
   { accessorKey: "template_name", header: "Card type" },
-  { accessorKey: "due_at", header: "Due date", cell: ({ getValue }) => (getValue() as string | null) ?? "" },
-  { accessorKey: "position", header: "Position", cell: ({ getValue }) => (getValue() as bigint | null)?.toString() ?? "" },
+  { accessorKey: "sort_field", header: "Sort field", cell: ({ getValue }) => (getValue() as string | null) ?? "" },
+  {
+    accessorKey: "tags",
+    header: "Tags",
+    cell: ({ getValue }) => (getValue() as string[]).join(", "),
+  },
   { accessorKey: "state", header: "State" },
+  { accessorKey: "due_at", header: "Due", cell: ({ getValue }) => (getValue() as string | null) ?? "" },
+  { accessorKey: "position", header: "Position", cell: ({ getValue }) => (getValue() as bigint | null)?.toString() ?? "" },
   {
     id: "buried_suspended",
     header: "Status",
@@ -703,13 +729,21 @@ const cardColumns: ColumnDef<BrowserTableFeatures, CardBrowserView>[] = [
     header: "Flag",
     cell: ({ row }) => <FlagSwatch flag={row.original.flag} />,
   },
-  { accessorKey: "deck_path", header: "Deck" },
 ];
 
 const noteColumns: ColumnDef<BrowserTableFeatures, NoteView>[] = [
   { accessorKey: "sort_field", header: "Sort field", cell: ({ getValue }) => (getValue() as string | null) ?? "" },
   { accessorKey: "note_type_name", header: "Note type" },
   { accessorKey: "tags", header: "Tags", cell: ({ getValue }) => (getValue() as string[]).join(", ") },
+  { accessorKey: "card_count", header: "Cards", cell: ({ getValue }) => (getValue() as bigint).toString() },
+  {
+    id: "status",
+    header: "Status",
+    cell: ({ row }) => {
+      const status = row.original.note_suspended ? "Suspended" : row.original.note_buried ? "Buried" : "";
+      return <span>{status}</span>;
+    },
+  },
 ];
 
 function CardsTable({ cards, cardSelected, update }: Pick<BrowserScreenProps, "cards" | "cardSelected" | "update">) {
@@ -1145,7 +1179,13 @@ function NoteDetailsPanel({
   }, [note?.id]);
 
   if (!note) {
-    return <aside className="w-72 shrink-0 border-l" />;
+    return (
+      <aside className="flex min-h-0 w-80 shrink-0 flex-col border-l p-3">
+        <p className="text-xs text-muted-foreground">
+          Select a {route === "Cards" ? "card" : "note"} to see details.
+        </p>
+      </aside>
+    );
   }
 
   const dirty = (() => {
@@ -1180,8 +1220,44 @@ function NoteDetailsPanel({
     update(eventNoteRemoveTags(note!.id, [tag]));
   }
 
+  // The card's own preview/scheduling info (Cards mode) above the shared note
+  // fields/tags editor (both modes).
+  const cardStatus = cardSelected
+    ? [cardSelected.suspended ? "Suspended" : "", cardSelected.buried ? "Buried" : ""]
+        .filter(Boolean)
+        .join(", ") || "Active"
+    : "";
+
   return (
-    <aside className="flex w-72 shrink-0 flex-col gap-3 border-l p-3">
+    <aside className="flex min-h-0 w-80 shrink-0 flex-col gap-3 overflow-y-auto border-l p-3">
+      {route === "Cards" && cardSelected ? (
+        <>
+          <h3 className="text-sm font-semibold">Card</h3>
+          <div className="rounded-md border p-2 text-sm">
+            <p className="whitespace-pre-wrap">{plainText(cardSelected.front)}</p>
+            {cardSelected.back ? (
+              <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{plainText(cardSelected.back)}</p>
+            ) : null}
+          </div>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-xs">
+            <dt className="text-muted-foreground">Deck</dt>
+            <dd className="truncate" title={cardSelected.deck_path}>{cardSelected.deck_path}</dd>
+            <dt className="text-muted-foreground">Note type</dt>
+            <dd>{cardSelected.note_type_name}</dd>
+            <dt className="text-muted-foreground">Card type</dt>
+            <dd>{cardSelected.template_name}</dd>
+            <dt className="text-muted-foreground">State</dt>
+            <dd className="capitalize">{cardSelected.state}</dd>
+            <dt className="text-muted-foreground">Due</dt>
+            <dd>{cardSelected.due_at ?? "—"}</dd>
+            <dt className="text-muted-foreground">Position</dt>
+            <dd>{cardSelected.position?.toString() ?? "—"}</dd>
+            <dt className="text-muted-foreground">Status</dt>
+            <dd>{cardStatus}</dd>
+          </dl>
+          <Separator />
+        </>
+      ) : null}
       <h3 className="text-sm font-semibold">Note Details</h3>
       <div className="flex items-center gap-2">
         <Badge variant="outline">
