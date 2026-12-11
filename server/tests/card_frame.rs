@@ -116,6 +116,109 @@ async fn card_frame_is_a_sandboxed_document_with_absolute_media() {
 }
 
 #[tokio::test]
+async fn sound_tag_renders_a_replay_control() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+
+    let (student_id, token) = common::create_user(&app, common::UserRole::Student).await;
+    let card_id = common::seed_studiable_card(&app, student_id, "review", 0, 5, 0).await;
+    let note_id: i64 = sqlx::query_scalar("SELECT note_id FROM cards WHERE id = $1")
+        .bind(card_id)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+
+    // A media row + a `[sound:]` reference in the Front field.
+    let media_id: i64 = sqlx::query_scalar(
+        "INSERT INTO media (school_id, original_name, mime, size, sha256, storage_path) \
+         VALUES (1, 'clip.mp3', 'audio/mpeg', 3, 'abc', '1/abc') RETURNING id",
+    )
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE notes SET fields_json = $1 WHERE id = $2")
+        .bind(sqlx::types::Json(
+            serde_json::json!({"Front": "[sound:clip.mp3] word", "Back": "A"}),
+        ))
+        .bind(note_id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+
+    let (status, frame) = get_frame(&app, card_id, "side=front", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    let frame = frame.expect("CardFrame body");
+
+    // The sound is an Anki-style replay control wired to `play:clip.mp3`…
+    assert!(
+        frame.srcdoc.contains("class=\"replay-button\""),
+        "replay control rendered: {}",
+        frame.srcdoc
+    );
+    assert!(
+        frame.srcdoc.contains("data-pcmd=\"play:clip.mp3\""),
+        "control wired to play:<name>: {}",
+        frame.srcdoc
+    );
+    // …the media name is in the injected map (absolute signed URL)…
+    assert!(frame.srcdoc.contains("window.__anjumanMedia"));
+    assert!(frame.srcdoc.contains("clip.mp3"));
+    assert!(
+        frame.srcdoc.contains(&format!("/media/{media_id}")),
+        "signed media URL present: {}",
+        frame.srcdoc
+    );
+    // …not a bare, attribute-less <audio>, and no literal tag.
+    assert!(!frame.srcdoc.contains("<audio"), "no bare <audio>: {}", frame.srcdoc);
+    assert!(!frame.srcdoc.contains("[sound:"), "no literal tag: {}", frame.srcdoc);
+}
+
+#[tokio::test]
+async fn autoplay_follows_dont_play_audio_automatically() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+
+    let (student_id, token) = common::create_user(&app, common::UserRole::Student).await;
+    let card_id = common::seed_studiable_card(&app, student_id, "review", 0, 5, 0).await;
+    let deck_id: i64 = sqlx::query_scalar("SELECT deck_id FROM cards WHERE id = $1")
+        .bind(card_id)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+
+    // Default preset (no explicit options) → autoplay on.
+    let (status, frame) = get_frame(&app, card_id, "side=front", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        frame.unwrap().srcdoc.contains("window.__anjumanAutoPlay = true"),
+        "audio autoplays by default"
+    );
+
+    // A preset that opts out turns autoplay off.
+    let preset_id: i64 = sqlx::query_scalar(
+        "INSERT INTO deck_options (school_id, name, dont_play_audio_automatically) \
+         VALUES (1, $1, TRUE) RETURNING id",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE decks SET options_id = $1 WHERE id = $2")
+        .bind(preset_id)
+        .bind(deck_id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+
+    let (status, frame) = get_frame(&app, card_id, "side=front", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        frame.unwrap().srcdoc.contains("window.__anjumanAutoPlay = false"),
+        "dont_play_audio_automatically disables autoplay"
+    );
+}
+
+#[tokio::test]
 async fn card_frame_requires_study_access() {
     let _guard = common::db_guard().await;
     let app = common::TestApp::new().await;

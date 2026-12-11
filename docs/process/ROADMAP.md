@@ -1461,8 +1461,12 @@ in-scope, rather than re-implementing them.
 - [ ] RTL `direction: rtl` and image-resizing (`img { max-width: none }`): these
       are pure CSS and work once pass-through is confirmed — capture as a
       regression note, not new code.
-- [ ] Audio replay-button styling (`.replay-button`) is out of scope until audio
-      is implemented (US-4.18); the class name is reserved in the doc only.
+- [ ] Audio replay-button styling (`.replay-button`): the **server renderer now
+      owns** the control + CSS (`.replay-button` / speaker SVG in
+      `server/src/sandbox.rs`), renders `[sound:]` as a play control, autoplays the
+      side unless `dont_play_audio_automatically`, and honours `{type:"anki:replay"}`.
+      The remaining **client** work (reviewer “Replay audio” button + R shortcut)
+      is in US-4.18.
 
 ---
 
@@ -2338,6 +2342,15 @@ Server persists `dont_play_audio_automatically`, `skip_question_when_replaying_
 answer`, `auto_advance_*`, `timebox_time_limit`, `leech_action`. Pure shell
 behaviours (see `screens.md`). Any that need a core signal (e.g. exposing the
 auto-advance action enum to the shell) get a small core surface + test.
+
+> **Audio foundation (server-owned, done).** The card frame renders `[sound:]`
+> as an Anki-style `.replay-button` (inline speaker SVG) wired to
+> `pycmd("play:<name>")`; the shim autoplays the side's sounds in order on load
+> unless `dont_play_audio_automatically` is set, and replays the current side on a
+> host `{type:"anki:replay"}` message. Unresolved sounds are dropped. The shell
+> only needs to add the reviewer “Replay audio” toolbar button + `R` shortcut
+> that posts `{type:"anki:replay"}` into the card iframe, and set
+> `allow="autoplay"` on the iframe so browsers permit autoplay.
 
 **Acceptance criteria**
 

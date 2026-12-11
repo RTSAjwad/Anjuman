@@ -163,6 +163,7 @@ Host → sandbox:
 |---|---|
 | `{type:"anki:init", payload}` | Media URL map + flags (e.g. night mode). |
 | `{type:"anki:show-answer"}` | Render the back side (or front→back transition). |
+| `{type:"anki:replay"}` | Replay the current side's audio (`[sound:]`) in document order. The shim ignores messages whose `source` is not `window.parent`, and is a no-op when the side has no audio. |
 
 The host never forwards raw objects; only JSON-serialisable primitives cross.
 

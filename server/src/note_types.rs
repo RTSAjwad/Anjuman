@@ -524,18 +524,60 @@ fn html_escape(s: &str) -> String {
 }
 
 fn rewrite_media(text: &str, media: Option<&HashMap<String, String>>) -> String {
-    let Some(map) = media else {
-        return text.to_string();
-    };
     let mut out = text.to_string();
-    for (name, url) in map {
-        out = out.replace(&format!("src=\"{name}\""), &format!("src=\"{url}\""));
-        out = out.replace(&format!("src='{name}'"), &format!("src='{url}'"));
-        out = out.replace(
-            &format!("[sound:{name}]"),
-            &format!("<audio src=\"{url}\"></audio>"),
-        );
+    if let Some(map) = media {
+        for (name, url) in map {
+            out = out.replace(&format!("src=\"{name}\""), &format!("src=\"{url}\""));
+            out = out.replace(&format!("src='{name}'"), &format!("src='{url}'"));
+            // A resolved sound becomes an Anki-style replay control — a bare
+            // attribute-less `<audio>` renders nothing and never plays.
+            out = out.replace(&format!("[sound:{name}]"), &replay_button(name));
+        }
     }
+    // Unresolved sound markers degrade gracefully: no control, no literal tag.
+    strip_unresolved_sounds(&out)
+}
+
+/// Render one `[sound:name]` as an Anki-style replay control: a `.replay-button`
+/// with an inline speaker icon whose click calls `pycmd("play:<name>")`. The
+/// sandbox shim resolves that to the signed media URL.
+///
+/// The name lives only in an HTML-escaped `data-pcmd` attribute (never
+/// interpolated into JS), so a crafted filename cannot break out of the markup
+/// or the inline handler.
+fn replay_button(name: &str) -> String {
+    let cmd = html_escape(&format!("play:{name}"));
+    format!(
+        "<a class=\"replay-button\" href=\"#\" role=\"button\" aria-label=\"Play audio\" \
+         title=\"Play audio\" data-pcmd=\"{cmd}\" \
+         onclick=\"if(window.pycmd){{pycmd(this.getAttribute('data-pcmd'));}}return false;\">\
+         <svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" focusable=\"false\">\
+         <circle cx=\"32\" cy=\"32\" r=\"30\" class=\"replay-button-bg\"/>\
+         <path d=\"M16 26h8l10-8v28l-10-8h-8z\" class=\"replay-button-fg\"/>\
+         <path d=\"M42 24a11 11 0 0 1 0 16\" class=\"replay-button-wave\"/>\
+         <path d=\"M46 18a18 18 0 0 1 0 28\" class=\"replay-button-wave\"/>\
+         </svg></a>"
+    )
+}
+
+/// Remove any remaining `[sound:…]` markers (unresolved media) so rendered HTML
+/// never shows a literal tag. A malformed marker with no closing `]` is left
+/// untouched (there is nothing to strip safely).
+fn strip_unresolved_sounds(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("[sound:") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + "[sound:".len()..];
+        match after.find(']') {
+            Some(end) => rest = &after[end + 1..],
+            None => {
+                out.push_str(&rest[pos..]);
+                return out;
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -871,10 +913,48 @@ mod tests {
             media: Some(&media),
             ..RenderContext::default()
         };
-        assert_eq!(
-            render_side("{{Front}}", &f, &ctx, Side::Front, None),
-            "<img src=\"/media/1\"> and <audio src=\"/media/2\"></audio>"
-        );
+        let out = render_side("{{Front}}", &f, &ctx, Side::Front, None);
+        // The image is served from its signed URL…
+        assert!(out.contains("<img src=\"/media/1\">"), "{out}");
+        // …and the sound is a replay control wired to `play:a.mp3`, not a bare
+        // attribute-less <audio> (which renders nothing and never plays).
+        assert!(out.contains("class=\"replay-button\""), "{out}");
+        assert!(out.contains("data-pcmd=\"play:a.mp3\""), "{out}");
+        assert!(out.contains("pycmd"), "the control must call pycmd: {out}");
+        assert!(!out.contains("<audio"), "no bare <audio> element: {out}");
+        assert!(!out.contains("[sound:"), "no literal sound tag: {out}");
+    }
+
+    #[test]
+    fn unresolved_sound_degrades_without_literal_tag() {
+        // The media map does not contain the referenced sound.
+        let f = fields_of(&[("Front", "before [sound:missing.mp3] after")]);
+        let media = HashMap::new();
+        let ctx = RenderContext {
+            media: Some(&media),
+            ..RenderContext::default()
+        };
+        let out = render_side("{{Front}}", &f, &ctx, Side::Front, None);
+        assert_eq!(out, "before  after", "unresolved tag is removed cleanly: {out}");
+        assert!(!out.contains("[sound:"), "no literal sound tag: {out}");
+        assert!(!out.contains("replay-button"), "no control for missing media: {out}");
+    }
+
+    #[test]
+    fn replay_control_escapes_a_quoted_filename() {
+        // A filename containing a double quote must not break out of the
+        // `data-pcmd` attribute.
+        let f = fields_of(&[("Front", "[sound:a\"b.mp3]")]);
+        let mut media = HashMap::new();
+        media.insert("a\"b.mp3".to_string(), "/media/9".to_string());
+        let ctx = RenderContext {
+            media: Some(&media),
+            ..RenderContext::default()
+        };
+        let out = render_side("{{Front}}", &f, &ctx, Side::Front, None);
+        assert!(out.contains("data-pcmd=\"play:a&quot;b.mp3\""), "escaped: {out}");
+        // The raw quote must not appear unescaped inside the attribute.
+        assert!(!out.contains("data-pcmd=\"play:a\"b"), "no attribute breakout: {out}");
     }
 
     #[test]

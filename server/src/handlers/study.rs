@@ -1606,10 +1606,18 @@ pub async fn card_frame(
     )
     .await?;
 
+    // Autoplay the side's sounds unless the card's deck opts out
+    // (`dont_play_audio_automatically`); fall back to autoplay on lookup error.
+    let autoplay_audio = crate::deck_options::options_for_deck(&state.db, deck_id)
+        .await
+        .map(|o| !o.dont_play_audio_automatically)
+        .unwrap_or(true);
+
     let opts = crate::sandbox::SandboxOptions {
         media_origin,
         night_mode: night,
         media,
+        autoplay_audio,
     };
 
     Ok(Json(CardFrame {

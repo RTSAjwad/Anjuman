@@ -93,25 +93,78 @@ pub fn shim_js() -> &'static str {
     }
     try { parent.postMessage(msg, "*"); } catch (e) {}
   }
+  // --- audio playback ---
+  // Media is resolved internally from the injected name -> URL map, so
+  // pycmd("play:<name>") and replay work with no host round-trip (and no
+  // network beyond the signed media URLs already in the CSP).
+  var currentAudio = null;
+  var audioGen = 0;
+  function stopAudio() {
+    if (currentAudio) {
+      try { currentAudio.pause(); currentAudio.currentTime = 0; } catch (e) {}
+      currentAudio = null;
+    }
+  }
+  function playName(name, done) {
+    try {
+      var url = (window.__anjumanMedia || {})[name];
+      if (!url) { if (done) { done(); } return; }
+      var audio = new Audio(url);
+      currentAudio = audio;
+      var finished = false;
+      function finish() { if (!finished) { finished = true; if (done) { done(); } } }
+      audio.addEventListener("ended", finish);
+      audio.addEventListener("error", finish);
+      var p = audio.play();
+      if (p && p.catch) { p.catch(function () { finish(); }); }
+    } catch (e) { if (done) { done(); } }
+  }
+  function playQueue(names) {
+    stopAudio();
+    var gen = ++audioGen; // supersedes any in-flight queue
+    var i = 0;
+    function next() {
+      if (gen !== audioGen) { return; }
+      if (i >= names.length) { return; }
+      playName(names[i++], next);
+    }
+    next();
+  }
+  // Sound names on the current side, in document order (each replay control
+  // carries data-pcmd="play:<name>").
+  function sideSounds() {
+    var out = [];
+    try {
+      var els = document.querySelectorAll("[data-pcmd]");
+      for (var i = 0; i < els.length; i++) {
+        var cmd = els[i].getAttribute("data-pcmd") || "";
+        if (cmd.indexOf("play:") === 0) { out.push(cmd.slice(5)); }
+      }
+    } catch (e) {}
+    return out;
+  }
+  function replaySide() { playQueue(sideSounds()); }
+
   window.pycmd = function (cmd) {
     cmd = String(cmd);
-    // Resolve media playback internally from the injected map, so
-    // pycmd("play:<name>") works without a host round-trip.
     try {
       if (cmd.indexOf("play:") === 0) {
         var name = cmd.slice(5);
-        var url = (window.__anjumanMedia || {})[name];
-        if (url) {
-          try {
-            var audio = new Audio(url);
-            var p = audio.play();
-            if (p && p.catch) { p.catch(function () {}); }
-          } catch (e) {}
-        }
+        if (name) { playQueue([name]); }
       }
     } catch (e) {}
     try { send("anki:pycmd", { cmd: cmd }); } catch (e) {}
   };
+
+  // Host -> frame replay (the shell's "Replay audio" button / R shortcut).
+  window.addEventListener("message", function (e) {
+    try {
+      if (e.source !== window.parent) { return; }
+      var d = e.data;
+      if (d && d.type === "anki:replay") { replaySide(); }
+    } catch (err) {}
+  });
+
   window.anki = {
     qFade: function (el) {
       try {
@@ -137,10 +190,13 @@ pub fn shim_js() -> &'static str {
       try { clearInterval(timers[i]); } catch (e) {}
     }
     timers = [];
+    try { stopAudio(); } catch (e) {}
   });
   document.addEventListener("DOMContentLoaded", function () {
     send("anki:ready");
     try { send("anki:resize", { height: document.documentElement.scrollHeight }); } catch (e) {}
+    // Autoplay the side's sounds unless the deck opted out.
+    try { if (window.__anjumanAutoPlay) { replaySide(); } } catch (e) {}
   });
   window.addEventListener("load", function () { send("anki:rendered"); });
 })();"#
@@ -157,6 +213,9 @@ pub struct SandboxOptions {
     /// `original_name -> absolute media URL`. Injected into the document so the
     /// shim can resolve `pycmd("play:<name>")` internally.
     pub media: std::collections::HashMap<String, String>,
+    /// Autoplay the side's sounds on load. `false` when the deck's
+    /// `dont_play_audio_automatically` option is set (Anki parity).
+    pub autoplay_audio: bool,
 }
 
 /// Assemble a self-contained sandboxed card document for one rendered side.
@@ -177,17 +236,37 @@ body.nightMode .card { background-color: #1f1f1f; color: #e5e5e5; }\n\
 .nightMode .latex { filter: invert(100%); }\n\
 .nightMode img.drawing { filter: invert(1) hue-rotate(180deg); }\n";
 
+/// Anki-style replay control for a `[sound:]` tag: a round speaker button. The
+/// icon is inline SVG (so it needs no external asset and no network).
+const AUDIO_BASE: &str = "\
+.replay-button { display: inline-block; width: 1.6em; height: 1.6em; \
+  vertical-align: middle; line-height: 0; text-decoration: none; cursor: pointer; }\n\
+.replay-button svg { width: 100%; height: 100%; }\n\
+.replay-button-bg { fill: #ffffff; stroke: #8a8a8a; stroke-width: 2; }\n\
+.replay-button-fg { fill: #8a8a8a; stroke: #8a8a8a; stroke-width: 1.5; stroke-linejoin: round; }\n\
+.replay-button-wave { fill: none; stroke: #8a8a8a; stroke-width: 3; stroke-linecap: round; }\n";
+
+/// Night-mode overrides for the replay control (lightened strokes/fills).
+/// Injected only when `night_mode` is set, so light documents never mention
+/// `nightMode`.
+const AUDIO_NIGHT: &str = "\
+.nightMode .replay-button-bg { fill: #2c2c2c; stroke: #c8c8c8; }\n\
+.nightMode .replay-button-fg { fill: #c8c8c8; stroke: #c8c8c8; }\n\
+.nightMode .replay-button-wave { stroke: #c8c8c8; }\n";
+
 #[must_use]
 pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOptions) -> String {
     let csp = csp(&opts.media_origin);
     let body_class = if opts.night_mode { "nightMode" } else { "card" };
     let night_base = if opts.night_mode { NIGHT_MODE_BASE } else { "" };
+    let audio_night = if opts.night_mode { AUDIO_NIGHT } else { "" };
     let shim = shim_js();
     // The media map is data; escape `<` so a crafted name cannot break out of
     // the inline `<script>` (JSON escapes it as \u003c).
     let media_json = serde_json::to_string(&opts.media)
         .unwrap_or_else(|_| "{}".to_string())
         .replace('<', "\\u003c");
+    let autoplay = if opts.autoplay_audio { "true" } else { "false" };
     format!(
         "<!doctype html>\n\
 <html>\n\
@@ -195,10 +274,10 @@ pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOpt
 <meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<style>\n{styling}\n{night_base}\nhtml,body{{margin:0;padding:0;}}\nimg{{max-width:100%;}}\n</style>\n\
+<style>\n{styling}\n{night_base}\n{AUDIO_BASE}\n{audio_night}\nhtml,body{{margin:0;padding:0;}}\nimg{{max-width:100%;}}\n</style>\n\
 </head>\n\
 <body class=\"{body_class}\">\n\
-<script>window.__anjumanMedia = {media_json};</script>\n\
+<script>window.__anjumanMedia = {media_json}; window.__anjumanAutoPlay = {autoplay};</script>\n\
 <script>{shim}</script>\n\
 {rendered_side}\n\
 </body>\n\
@@ -279,6 +358,7 @@ mod tests {
                 media_origin: "https://media.example".to_string(),
                 night_mode: true,
                 media: Default::default(),
+                autoplay_audio: false,
             },
         );
         assert!(doc.starts_with("<!doctype html>"));
@@ -315,6 +395,7 @@ mod tests {
                 media_origin: "https://m.example".to_string(),
                 night_mode: false,
                 media,
+                autoplay_audio: true,
             },
         );
         // The map is injected before the shim, and the shim resolves play:.
@@ -338,6 +419,7 @@ mod tests {
                 media_origin: String::new(),
                 night_mode: false,
                 media,
+                autoplay_audio: false,
             },
         );
         // The literal `</script>` from the key must not appear (escaped as \u003c).
@@ -354,6 +436,7 @@ mod tests {
                 media_origin: String::new(),
                 night_mode: true,
                 media: Default::default(),
+                autoplay_audio: false,
             },
         );
         assert!(night.contains("body.nightMode"), "night base present");
@@ -373,5 +456,67 @@ mod tests {
         );
         assert!(!light.contains("body.nightMode"), "no night base in light doc");
         assert!(!light.contains("#1f1f1f"));
+    }
+
+    #[test]
+    fn document_injects_replay_button_styles() {
+        let light = build_card_document("<div class=\"card\">x</div>", "", &SandboxOptions::default());
+        assert!(light.contains(".replay-button"), "replay-button CSS present");
+        assert!(
+            !light.contains("nightMode"),
+            "light doc must not mention nightMode: {light}"
+        );
+
+        let night = build_card_document(
+            "<div class=\"card\">x</div>",
+            "",
+            &SandboxOptions {
+                night_mode: true,
+                ..SandboxOptions::default()
+            },
+        );
+        assert!(
+            night.contains(".nightMode .replay-button-bg"),
+            "night variant present in night doc"
+        );
+    }
+
+    #[test]
+    fn autoplay_flag_follows_the_option() {
+        // Anki plays audio automatically by default…
+        let on = build_card_document(
+            "<div class=\"card\">x</div>",
+            "",
+            &SandboxOptions {
+                autoplay_audio: true,
+                ..SandboxOptions::default()
+            },
+        );
+        assert!(on.contains("window.__anjumanAutoPlay = true"), "autoplay on: {on}");
+
+        // …unless the deck sets `dont_play_audio_automatically`.
+        let off = build_card_document(
+            "<div class=\"card\">x</div>",
+            "",
+            &SandboxOptions {
+                autoplay_audio: false,
+                ..SandboxOptions::default()
+            },
+        );
+        assert!(off.contains("window.__anjumanAutoPlay = false"), "autoplay off: {off}");
+    }
+
+    #[test]
+    fn shim_replays_side_sounds_from_a_host_message() {
+        let shim = shim_js();
+        // It replays the current side's resolved sounds, in document order…
+        assert!(shim.contains("data-pcmd"), "reads replay controls");
+        assert!(shim.contains("playQueue"), "has a playback queue");
+        assert!(shim.contains("sideSounds"), "enumerates side sounds");
+        // …when the host posts `{type:`anki:replay`}` (from the parent only).
+        assert!(shim.contains("anki:replay"), "handles the replay message");
+        assert!(shim.contains("e.source !== window.parent"), "only from the host");
+        // And it still resolves pycmd("play:…") internally.
+        assert!(shim.contains("play:"));
     }
 }

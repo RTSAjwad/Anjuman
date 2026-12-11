@@ -163,8 +163,19 @@ Anki stores media references **inline in field HTML**, not as a separate index:
 - Note fields are stored **losslessly** (raw Anki references preserved).
 - At **render time** the renderer resolves each reference against the importer's
   media map (`(school_id, original_name)` → `media.id`) and rewrites it to the
-  app URL (`GET /media/{id}`). Unresolved names are left as-is (and reported).
-- `[sound:file.mp3]` is rewritten to an `<audio>`/player element.
+  app URL (`GET /media/{id}`).
+- `[sound:file.mp3]` is rewritten to an Anki-style **replay control**: a visible
+  `.replay-button` (inline speaker SVG) whose click calls `pycmd("play:file.mp3")`.
+  The sandbox shim resolves that name against the injected media map and plays
+  the signed URL internally. (A bare `<audio>` with no `controls` renders nothing
+  and never plays, so it is not used.)
+- One side's sounds **autoplay in document order** on load (front on card load,
+  back on reveal) unless the deck sets `dont_play_audio_automatically`. The host
+  can replay the current side via the `{type:"anki:replay"}` message (see the
+  sandbox spec §6).
+- **Unresolved** references degrade gracefully: an unresolved `[sound:…]` is
+  dropped (no broken element, no literal tag), and an unresolved `src=` is left
+  as-is (and reported).
 
 This keeps stored data Anki-faithful while serving bytes from `/data/media`.
 
