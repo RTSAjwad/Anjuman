@@ -523,6 +523,7 @@ function FilterTreeRow({
   active,
   onToggle,
   onSelect,
+  trailing,
   children,
 }: {
   hasChildren: boolean;
@@ -530,10 +531,12 @@ function FilterTreeRow({
   active?: boolean;
   onToggle?: () => void;
   onSelect?: () => void;
+  /** Control rendered beside the label button (never nested inside it). */
+  trailing?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex items-center">
+    <div className="group flex items-center">
       {hasChildren ? (
         <button
           onClick={(e) => { e.stopPropagation(); onToggle?.(); }}
@@ -553,6 +556,7 @@ function FilterTreeRow({
       >
         {children}
       </button>
+      {trailing}
     </div>
   );
 }
@@ -692,10 +696,8 @@ function TagFilterNode({
         active={isSel}
         onToggle={() => setOpen((v) => !v)}
         onSelect={() => onSelect(path)}
-      >
-        <span className="flex flex-1 items-center justify-between gap-1">
-          <span className="truncate">{node.name}</span>
-          {canRename ? (
+        trailing={
+          canRename ? (
             <button
               type="button"
               aria-label={`Rename tag ${path}`}
@@ -704,7 +706,11 @@ function TagFilterNode({
             >
               <Pencil className="size-3.5" />
             </button>
-          ) : null}
+          ) : null
+        }
+      >
+        <span className="flex flex-1 items-center gap-1">
+          <span className="truncate">{node.name}</span>
         </span>
       </FilterTreeRow>
       {hasChildren && open ? (

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { StudyCardView, StudyCountsView, StudyFrameView } from "shared_types/app";
 import {
   eventAnswer,
@@ -40,7 +40,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
-import { EllipsisVertical, Flag } from "lucide-react";
+import { EllipsisVertical, Flag, Volume2 } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -185,6 +185,35 @@ function StudyCard({
   const requested = useRef<string | null>(null);
   const inFlight = useRef<string | null>(null);
 
+  // Replay the current side's audio (Anki "R"). The server-owned document holds
+  // the media and the shim handles playback; the host only signals it.
+  const replay = useCallback(() => {
+    iframeRef.current?.contentWindow?.postMessage({ type: "anki:replay" }, "*");
+  }, []);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.repeat || event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (event.key === "r" || event.key === "R") {
+        event.preventDefault();
+        replay();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [replay]);
+
   // A matching frame satisfies the in-flight request (the core may clear
   // `study_frame` at the start of a request, so a null must not re-request
   // while one is already pending).
@@ -246,6 +275,7 @@ function StudyCard({
           className="w-full min-h-0 flex-1 border-none"
           style={{ backgroundColor: isDark ? NIGHT_MODE_CANVAS : "#ffffff" }}
           sandbox={frame.sandbox}
+          allow="autoplay"
           srcDoc={frame.srcdoc}
           title="Study card"
         />
@@ -261,7 +291,16 @@ function StudyCard({
           )}
         </div>
       )}
-      <div className="flex shrink-0 justify-center gap-2 px-6 py-4">
+      <div className="flex shrink-0 items-center justify-center gap-2 px-6 py-4">
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={replay}
+          aria-label="Replay audio"
+          title="Replay audio (R)"
+        >
+          <Volume2 />
+        </Button>
         {revealed ? (
           <div className="flex flex-wrap justify-center gap-2">
             <AnswerButton label="Again" interval={intervalFor(1)} variant="destructive" onAnswer={() => update(eventAnswer(1))} />

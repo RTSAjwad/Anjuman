@@ -244,6 +244,16 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   const cardBody = page.frameLocator('iframe[title="Study card"]').locator("body")
   await expect(cardBody).toContainText(/\S/)
 
+  // Audio: the frame opts into autoplay, and the reviewer exposes Replay (a
+  // toolbar button + the R shortcut) which signals the server-owned document
+  // over the postMessage bridge. The seeded cards have no sound, so this is a
+  // no-op playback — it asserts the wiring, not the audio itself.
+  await expect(cardFrame).toHaveAttribute("allow", /autoplay/)
+  const replayButton = page.getByRole("button", { name: "Replay audio", exact: true })
+  await expect(replayButton).toBeVisible()
+  await replayButton.click()
+  await page.keyboard.press("r")
+
   // Reveal requests the back side through the same frame channel.
   await page.getByRole("button", { name: "Show answer", exact: true }).click()
   await expect(page.getByRole("button", { name: "Again", exact: true })).toBeVisible()
@@ -292,8 +302,9 @@ test("browser: columns + inspector + pagination", async ({ page }, info) => {
     await expect(page.getByRole("columnheader", { name, exact: true })).toBeVisible()
   }
 
-  // Pagination/footer is present (pinned below the table area).
-  await expect(page.getByText(/\d+ cards/)).toBeVisible()
+  // Pagination/footer is present (pinned below the table area). Anchor the
+  // regex so a note's *content* mentioning "… cards" can't satisfy it.
+  await expect(page.getByText(/^\d+ cards$/)).toBeVisible()
 
   // Selecting a row shows the card inspector (preview + scheduling) and the note
   // fields/tags editor.
