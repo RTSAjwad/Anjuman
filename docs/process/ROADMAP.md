@@ -2277,6 +2277,14 @@ The server exposes `/users` (`GET` list, `POST` create, `GET/PATCH/DELETE
 /users/{id}`). Gate on `vm.permissions.can_manage_users` /
 `can_administer_school`.
 
+> **Server hardening — `POST /users` is admin-only and school-scoped.** It now
+> requires a bearer token (401 otherwise), returns 403 for non-admins, and
+> rejects a body `school_id` that differs from the admin's own school (no
+> cross-school creation). Anonymous self-registration is intentionally **not**
+> supported. Covered by `server/tests/user_registration.rs`. The shell must send
+> the admin's bearer when creating a user (the e2e collaborator fixture already
+> has `adminToken` available).
+
 **Acceptance criteria**
 
 - [ ] `Event::UsersRequested` emits `GET /users`; `UsersResult` populates a

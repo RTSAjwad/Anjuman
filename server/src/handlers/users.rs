@@ -9,7 +9,7 @@ use chrono::Utc;
 
 use anjuman_contracts::users::{CreateUser, User};
 
-use crate::{db_types::DbUserRole, state::AppState};
+use crate::{auth::AuthUser, db_types::DbUserRole, permissions::require_admin, state::AppState};
 
 use argon2::{
     Argon2,
@@ -22,16 +22,34 @@ use password_hash::rand_core::OsRng;
 // Handlers
 // ---------------------------------------------------------------------------
 
-/// `POST /users` — Create a new user (registration).
+/// `POST /users` — Create a new user (admin-only).
+///
+/// Requires an authenticated **admin** caller, and the new user is created in
+/// the admin's own school: a body that targets a different `school_id` is
+/// rejected (admins get no cross-school trump, mirroring the class/deck model).
 ///
 /// The password is hashed with Argon2 before storage. The plain-text
 /// password is never written to the database or logged.
 ///
 /// Returns 409 Conflict if a user with the given email already exists.
 pub async fn create_user(
+    AuthUser(claims): AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateUser>,
 ) -> Result<Json<User>, (StatusCode, String)> {
+    // Admin-only. `require_admin` returns the admin's school id; the insert is
+    // scoped to it (the body's `school_id` is only validated against it, never
+    // trusted).
+    let school_id =
+        require_admin(&claims).map_err(|(status, msg)| (status, msg.to_string()))?;
+
+    if body.school_id != school_id {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Cannot create users outside your school".into(),
+        ));
+    }
+
     // Hash the password with Argon2.
     //
     // Argon2 is the winner of the Password Hashing Competition and is
@@ -61,7 +79,7 @@ pub async fn create_user(
         VALUES ($1, $2, $3, $4::text::user_role, $5, $6, $7)
         RETURNING id
         "#,
-        body.school_id,
+        school_id,
         body.email,
         password_hash,
         DbUserRole::from(body.role).as_str(),
@@ -91,7 +109,7 @@ pub async fn create_user(
         first_name: body.first_name,
         last_name: body.last_name,
         role: body.role,
-        school_id: body.school_id,
+        school_id,
         permissions: crate::permissions::permissions_for(body.role),
     }))
 }

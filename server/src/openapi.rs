@@ -372,8 +372,11 @@ fn list_users() {}
     tag = "users",
     operation_id = "createUser",
     request_body = CreateUser,
+    security(("bearerAuth" = [])),
     responses(
         (status = 200, description = "User created", body = UserResponse),
+        (status = 401, description = "Missing or invalid token", body = MessageResponse),
+        (status = 403, description = "Admin role required, or school_id mismatch", body = MessageResponse),
         (status = 409, description = "A user with that email already exists", body = MessageResponse)
     )
 )]
