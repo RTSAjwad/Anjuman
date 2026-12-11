@@ -193,8 +193,9 @@ function StudyCard({
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.repeat || event.defaultPrevented) return;
+      if (event.repeat || event.defaultPrevented || event.isComposing) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      // Don't steal keys while typing; leave dialogs (e.g. note editing) alone.
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -205,14 +206,39 @@ function StudyCard({
       ) {
         return;
       }
-      if (event.key === "r" || event.key === "R") {
+      if (document.querySelector('[role="dialog"]')) return;
+
+      const key = event.key;
+
+      // Anki reviewer keymap: R replays audio; Space/Enter show the answer and
+      // then select Good; 1-4 pick Again/Hard/Good/Easy once the answer is shown.
+      if (key === "r" || key === "R") {
         event.preventDefault();
         replay();
+        return;
+      }
+
+      const isConfirm = key === " " || key === "Enter";
+      if (!revealed) {
+        if (isConfirm) {
+          event.preventDefault();
+          setRevealed(true);
+        }
+        return;
+      }
+
+      const rating = key === "1" ? 1 : key === "2" ? 2 : key === "3" ? 3 : key === "4" ? 4 : 0;
+      if (rating !== 0) {
+        event.preventDefault();
+        update(eventAnswer(rating));
+      } else if (isConfirm) {
+        event.preventDefault();
+        update(eventAnswer(3));
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [replay]);
+  }, [replay, revealed, update]);
 
   // A matching frame satisfies the in-flight request (the core may clear
   // `study_frame` at the start of a request, so a null must not re-request
