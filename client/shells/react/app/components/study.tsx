@@ -218,6 +218,29 @@ function StudyCard({
         return;
       }
 
+      // Anki "More" menu shortcuts: `-` bury card, `=` bury note, `@` suspend
+      // card, `!` suspend note. Card actions toggle, mirroring the actions menu.
+      if (key === "-") {
+        event.preventDefault();
+        update(card.buried ? eventUnburyCard() : eventBuryCard());
+        return;
+      }
+      if (key === "@") {
+        event.preventDefault();
+        update(card.suspended ? eventUnsuspendCard() : eventSuspendCard());
+        return;
+      }
+      if (key === "=") {
+        event.preventDefault();
+        update(eventBuryNote());
+        return;
+      }
+      if (key === "!") {
+        event.preventDefault();
+        update(eventSuspendNote());
+        return;
+      }
+
       const isConfirm = key === " " || key === "Enter";
       if (!revealed) {
         if (isConfirm) {
@@ -238,7 +261,7 @@ function StudyCard({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [replay, revealed, update]);
+  }, [replay, revealed, update, card.buried, card.suspended]);
 
   // A matching frame satisfies the in-flight request (the core may clear
   // `study_frame` at the start of a request, so a null must not re-request

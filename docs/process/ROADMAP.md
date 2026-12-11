@@ -2406,9 +2406,10 @@ Again/Hard/Good/Easy, replay audio),
 
 **Background**
 
-The reviewer ships Anki's default keymap in the shell as of `a5c76de`:
+The reviewer ships Anki's default keymap in the shell:
 `Space`/`Enter` show the answer, then select **Good**; `1`/`2`/`3`/`4` select
-Again/Hard/Good/Easy once revealed; `R` replays audio. They are **hard-coded** in
+Again/Hard/Good/Easy once revealed; `R` replays audio; `-`/`=` bury the
+card/note; `@`/`!` suspend the card/note. They are **hard-coded** in
 `client/shells/react/app/components/study.tsx` — there is no persisted binding
 store and no user-facing remapping. Stock Anki only offers this via add-ons, so
 this is an Anjuman extension, not an Anki-parity gap.
