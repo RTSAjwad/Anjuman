@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT d.id\n        FROM decks d\n        LEFT JOIN deck_classes dcl ON dcl.deck_id = d.id\n        LEFT JOIN class_members cm ON cm.class_id = dcl.class_id AND cm.user_id = $1\n        LEFT JOIN deck_collaborators dc ON dc.deck_id = d.id AND dc.user_id = $1\n        WHERE d.school_id = $2\n          AND (d.created_by = $1 OR cm.user_id IS NOT NULL OR dc.user_id IS NOT NULL)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d780318d23ce5dd878c2daa91c1e1ad785e66e795bf0e4d3a246a551ce484272"
+}

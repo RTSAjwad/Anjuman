@@ -512,3 +512,47 @@ pub async fn deck_access(
 
     Ok(DeckAccess::None)
 }
+
+// ---------------------------------------------------------------------------
+// SQL scoping helper — "decks I can access", expanded down the subtree
+// ---------------------------------------------------------------------------
+
+/// Build a SQL predicate matching decks the caller may access, **expanded to the
+/// descendants of every granted deck** (a grant cascades down Anki's deck tree).
+///
+/// A deck is granted when it is owned by the caller (`created_by`), shared with
+/// them (`deck_collaborators`), and — when `include_class` is true — linked to a
+/// class they belong to (`deck_classes` + `class_members`). The predicate is meant
+/// to be embedded in a larger query; `user_param`/`school_param` are positional
+/// placeholders (e.g. `$1`, `$2`) already bound by that query.
+///
+/// `deck_col` is the column holding the card/note's deck id (e.g. `c.deck_id`).
+#[must_use]
+pub fn accessible_decks_predicate(
+    deck_col: &str,
+    user_param: &str,
+    school_param: &str,
+    include_class: bool,
+) -> String {
+    let class_grant = if include_class {
+        format!(
+            " OR EXISTS (SELECT 1 FROM deck_classes dcl \
+                 JOIN class_members cm ON cm.class_id = dcl.class_id \
+                 WHERE dcl.deck_id = d.id AND cm.user_id = {user_param})"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{deck_col} IN ( \
+           WITH RECURSIVE granted(id) AS ( \
+             SELECT d.id FROM decks d \
+             WHERE d.school_id = {school_param} \
+               AND (d.created_by = {user_param} \
+                    OR EXISTS (SELECT 1 FROM deck_collaborators dc \
+                               WHERE dc.deck_id = d.id AND dc.user_id = {user_param}){class_grant}) \
+             UNION \
+             SELECT d.id FROM decks d JOIN granted g ON d.parent_id = g.id \
+           ) SELECT id FROM granted )"
+    )
+}

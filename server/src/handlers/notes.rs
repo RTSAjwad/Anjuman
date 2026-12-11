@@ -402,7 +402,7 @@ pub async fn list_notes(
     let note_type_in = in_clause_i64("n.note_type_id", &params.note_type_id)?;
     let tag_filter = tag_where(&params.tag);
     // Parameterize the free-text search (escape LIKE metacharacters so user
-    // input matches literally) — never interpolate it. `$4` is always bound.
+    // input matches literally) — never interpolate it. `$3` is always bound.
     let q_param: Option<String> = params
         .q
         .as_deref()
@@ -415,14 +415,16 @@ pub async fn list_notes(
                 .replace('_', "\\_");
             format!("%{escaped}%")
         });
-    let q_filter = "AND ($4::text IS NULL OR n.fields_json::text ILIKE $4 ESCAPE '\\')";
+    let q_filter = "AND ($3::text IS NULL OR n.fields_json::text ILIKE $3 ESCAPE '\\')";
     let order = note_sort_clause(&params.sort);
 
     // Visibility: owner/collaborator of a note's decks (admins held to the same
-    // rule). Each note may span multiple decks via its cards.
-    let base_from = "FROM notes n JOIN note_types nt ON nt.id = n.note_type_id JOIN cards c ON c.note_id = n.id JOIN decks d ON d.id = c.deck_id LEFT JOIN deck_collaborators dc ON dc.deck_id = d.id";
+    // rule), expanded down the subtree. Each note may span multiple decks via its
+    // cards. Notes stay owner/collaborator-only (no class grant).
+    let base_from = "FROM notes n JOIN note_types nt ON nt.id = n.note_type_id JOIN cards c ON c.note_id = n.id JOIN decks d ON d.id = c.deck_id";
+    let visibility = crate::permissions::accessible_decks_predicate("c.deck_id", "$2", "$1", false);
     let base_where = format!(
-        "WHERE d.school_id = $1 AND (d.created_by = $2 OR dc.user_id = $3) {q_filter} {deck_in} {note_type_in} {tag_filter}"
+        "WHERE d.school_id = $1 AND {visibility} {q_filter} {deck_in} {note_type_in} {tag_filter}"
     );
 
     // Count distinct notes (a note with cards in multiple decks must not be
@@ -430,7 +432,6 @@ pub async fn list_notes(
     let count_sql = format!("SELECT COUNT(DISTINCT n.id) {base_from} {base_where}");
     let total: i64 = sqlx::query_scalar(&count_sql)
         .bind(claims.school_id)
-        .bind(claims.sub)
         .bind(claims.sub)
         .bind(q_param.as_deref())
         .fetch_one(&state.db)
@@ -442,11 +443,10 @@ pub async fn list_notes(
     // functionally present; the multi-deck `MIN(d.title)` aggregate satisfies the
     // `deck` sort key.
     let fetch_sql = format!(
-        "SELECT n.id FROM notes n JOIN note_types nt ON nt.id = n.note_type_id JOIN cards c ON c.note_id = n.id JOIN decks d ON d.id = c.deck_id LEFT JOIN deck_collaborators dc ON dc.deck_id = d.id {base_where} GROUP BY n.id, n.created_at, n.fields_json, nt.name ORDER BY {order} LIMIT {per_page} OFFSET {offset}"
+        "SELECT n.id FROM notes n JOIN note_types nt ON nt.id = n.note_type_id JOIN cards c ON c.note_id = n.id JOIN decks d ON d.id = c.deck_id {base_where} GROUP BY n.id, n.created_at, n.fields_json, nt.name ORDER BY {order} LIMIT {per_page} OFFSET {offset}"
     );
     let rows: Vec<NoteIdRow> = sqlx::query_as(&fetch_sql)
         .bind(claims.school_id)
-        .bind(claims.sub)
         .bind(claims.sub)
         .bind(q_param.as_deref())
         .fetch_all(&state.db)

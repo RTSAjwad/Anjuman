@@ -41,9 +41,7 @@ use anjuman_contracts::{MessageResponse, UserRole};
 use crate::{
     auth::AuthUser,
     db_types::{DbLimitMode, DbUserRole},
-    permissions::{
-        DeckGovernance, DeckPerm, deck_governance, deck_permission,
-    },
+    permissions::{DeckGovernance, deck_governance},
     state::AppState,
 };
 
@@ -1044,81 +1042,21 @@ pub async fn get_deck(
 
 /// `GET /decks` — List decks visible to the caller.
 ///
-/// - Teachers & admins see their own decks + shared + published (admins are held
-///   to the same owner/collaborator rule as teachers — no admin sees-all).
-/// - Students see published decks + decks assigned to their classes.
+/// Every role uses one rule: the caller's directly-granted decks (owner /
+/// collaborator / class member) expanded to the connected subtree (ancestors as
+/// read-only context, descendants as inherited grants). Admins get no
+/// see-all trump — they are held to the same owner/collaborator/class rule.
 pub async fn list_decks(
     AuthUser(claims): AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<DeckResponse>>, (StatusCode, &'static str)> {
-    if claims.role == UserRole::Admin || claims.role == UserRole::Teacher {
-        let rows = sqlx::query!(
-            r#"
-            SELECT DISTINCT d.id, d.school_id, d.title, d.description,
-                   d.created_by, d.parent_id, d.created_at,
-                   d.options_id,
-                   u.email as owner_email,
-                   u.first_name as owner_first_name,
-                   u.last_name as owner_last_name,
-                   (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id) as "card_count!: i64"
-            FROM decks d
-            JOIN users u ON u.id = d.created_by
-            LEFT JOIN deck_collaborators dc ON dc.deck_id = d.id
-            WHERE d.school_id = $1
-              AND (d.created_by = $2 OR dc.user_id = $3)
-            ORDER BY d.created_at DESC
-            "#,
-            claims.school_id,
-            claims.sub,
-            claims.sub
-        )
-        .fetch_all(&state.db)
-        .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
+    // All roles: the decks the caller is directly granted (owner / collaborator
+    // / class member), expanded to the connected subtree (ancestors as read-only
+    // context + descendants as inherited grants), with per-deck `studyable` and
+    // study counts. Grants cascade down, so a collaborator on a parent deck sees
+    // its subdecks.
 
-        let mut decks: Vec<DeckResponse> = Vec::new();
-        for r in rows {
-            let deck_id = r.id;
-            let studyable = deck_permission(&state.db, &claims, deck_id).await? == DeckPerm::Study;
-            let counts =
-                crate::handlers::study::deck_counts_for_student(&state.db, claims.sub, deck_id)
-                    .await
-                    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
-            decks.push(DeckResponse {
-                id: r.id,
-                school_id: r.school_id,
-                title: r.title,
-                description: r.description,
-                created_by: r.created_by,
-                owner_email: r.owner_email,
-                owner_first_name: r.owner_first_name,
-                owner_last_name: r.owner_last_name,
-                parent_id: r.parent_id,
-                created_at: r.created_at,
-                options_id: r.options_id.unwrap_or(0),
-                new_per_day_mode: None,
-                review_per_day_mode: None,
-                new_per_day_override: None,
-                review_per_day_override: None,
-                new_per_day_today_date: None,
-                review_per_day_today_date: None,
-                new_count: Some(counts.new_count),
-                learning_count: Some(counts.learning_count),
-                review_count: Some(counts.review_count),
-                relearning_count: Some(counts.relearning_count),
-                total_count: Some(r.card_count),
-                studyable,
-            });
-        }
-        return Ok(Json(decks));
-    }
-
-    // Students: the decks they're granted, expanded to the connected subtree
-    // (ancestors as read-only context + descendants as inherited grants), with
-    // per-deck `studyable` and study counts (US-2.19).
-
-    // Phase 1 — the decks this student is *directly* granted, via class
-    // membership or collaboration.
+    // Phase 1 — the decks this user is *directly* granted.
     let granted_ids = sqlx::query!(
         r#"
         SELECT DISTINCT d.id
@@ -1127,7 +1065,7 @@ pub async fn list_decks(
         LEFT JOIN class_members cm ON cm.class_id = dcl.class_id AND cm.user_id = $1
         LEFT JOIN deck_collaborators dc ON dc.deck_id = d.id AND dc.user_id = $1
         WHERE d.school_id = $2
-          AND (cm.user_id IS NOT NULL OR dc.user_id IS NOT NULL)
+          AND (d.created_by = $1 OR cm.user_id IS NOT NULL OR dc.user_id IS NOT NULL)
         "#,
         claims.sub,
         claims.school_id

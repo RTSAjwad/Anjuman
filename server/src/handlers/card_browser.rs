@@ -363,16 +363,11 @@ pub async fn browse_cards(
     let order = sort_clause(&params.sort);
 
     let base_from = "FROM cards c JOIN notes n ON n.id = c.note_id JOIN decks d ON d.id = c.deck_id JOIN note_types nt ON nt.id = n.note_type_id LEFT JOIN student_card_states scs ON scs.card_id = c.id AND scs.student_id = $1";
-    // Visibility: the caller must own, collaborate on, or be a class member of
-    // the card's deck (the canonical "decks I can access" predicate — mirrors
-    // `stats::accessible_decks`). Without this, any school member (e.g. an admin
-    // with no grant) would see every card in the school.
+    // Visibility: owner / collaborator / class member of the card's deck,
+    // expanded down the subtree (a grant on a parent cascades to its subdecks).
+    let visibility = crate::permissions::accessible_decks_predicate("c.deck_id", "$1", "$2", true);
     let base_where = format!(
-        "WHERE d.school_id = $2 \
-         AND (d.created_by = $1 \
-              OR EXISTS (SELECT 1 FROM deck_collaborators dc WHERE dc.deck_id = d.id AND dc.user_id = $1) \
-              OR EXISTS (SELECT 1 FROM deck_classes dcl JOIN class_members cm ON cm.class_id = dcl.class_id WHERE dcl.deck_id = d.id AND cm.user_id = $1)) \
-         {q_filter} {deck_filter} {note_type_filter} {state_filter} {status_filter} {tag_filter} {flag_filter}"
+        "WHERE d.school_id = $2 AND {visibility} {q_filter} {deck_filter} {note_type_filter} {state_filter} {status_filter} {tag_filter} {flag_filter}"
     );
 
     // Count

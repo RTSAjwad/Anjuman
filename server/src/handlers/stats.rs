@@ -823,7 +823,7 @@ pub async fn added(
     let (hour, tz_str) = day_start_prefs(&state.db, claims.sub).await;
 
     let rows: Vec<AddedDayRow> = sqlx::query_as(
-        "WITH accessible_decks AS ( \
+        "WITH RECURSIVE granted(id) AS ( \
             SELECT d.id FROM decks d \
             WHERE d.school_id = $2 \
               AND ( \
@@ -834,7 +834,9 @@ pub async fn added(
                            JOIN class_members cm ON cm.class_id = dcl.class_id \
                            WHERE dcl.deck_id = d.id AND cm.user_id = $1) \
               ) \
-         ) \
+            UNION \
+            SELECT d.id FROM decks d JOIN granted g ON d.parent_id = g.id \
+         ), accessible_decks AS (SELECT id FROM granted) \
          SELECT \
             (DATE_TRUNC('day', (c.created_at AT TIME ZONE $3) - make_interval(hours => $4))::date \
              - DATE_TRUNC('day', (NOW() AT TIME ZONE $3) - make_interval(hours => $4))::date) AS day_offset, \
@@ -892,7 +894,7 @@ pub async fn retrievability(
     State(state): State<AppState>,
 ) -> Result<Json<RetrievabilityStats>, (StatusCode, &'static str)> {
     let rows: Vec<RetrievabilityRow> = sqlx::query_as(
-        "WITH accessible_decks AS ( \
+        "WITH RECURSIVE granted(id) AS ( \
             SELECT d.id FROM decks d \
             WHERE d.school_id = $2 \
               AND ( \
@@ -903,7 +905,9 @@ pub async fn retrievability(
                            JOIN class_members cm ON cm.class_id = dcl.class_id \
                            WHERE dcl.deck_id = d.id AND cm.user_id = $1) \
               ) \
-         ) \
+            UNION \
+            SELECT d.id FROM decks d JOIN granted g ON d.parent_id = g.id \
+         ), accessible_decks AS (SELECT id FROM granted) \
          SELECT c.note_id, c.deck_id, \
                 scs.state::text AS state, scs.stability, scs.difficulty, scs.last_reviewed_at, \
                 COALESCE(o.fsrs_parameters, '[]'::jsonb) AS fsrs_parameters \

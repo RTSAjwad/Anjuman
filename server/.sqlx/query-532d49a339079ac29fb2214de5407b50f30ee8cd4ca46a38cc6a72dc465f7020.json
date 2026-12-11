@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO notes (note_type_id, fields_json) VALUES ($1, jsonb_build_object('Front', $2::text, 'Back', 'A')) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "532d49a339079ac29fb2214de5407b50f30ee8cd4ca46a38cc6a72dc465f7020"
+}
