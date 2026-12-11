@@ -1,4 +1,4 @@
-import { test, expect, type Page, type TestInfo } from "@playwright/test"
+import { test, expect, type Page, type TestInfo, type APIRequestContext } from "@playwright/test"
 import { mkdirSync } from "node:fs"
 import { resolve } from "node:path"
 
@@ -43,6 +43,13 @@ async function loginAs(page: Page, who: "Teacher" | "Admin" | "Student") {
   await page.getByRole("button", { name: who, exact: true }).click()
   // The Decks screen (with its Decks/Stats tabs) only renders once authenticated.
   await expect(page.getByRole("tab", { name: "Stats" })).toBeVisible({ timeout: 20_000 })
+}
+
+/** API login for test fixtures that need a bearer token without the UI. */
+async function apiLogin(request: APIRequestContext, email: string, password: string): Promise<string> {
+  const res = await request.post(`${API}/auth/login`, { data: { email, password } })
+  expect(res.ok(), `login ${email}`).toBeTruthy()
+  return ((await res.json()) as { token: string }).token
 }
 
 /** Open the sidebar if collapsed, then click the named nav item. */
@@ -456,6 +463,101 @@ test("collaborator on a parent deck sees the subdeck in decks + browser", async 
   }
 
   await assertClean(info, errs)
+})
+
+test("deck counts: exhausting one deck's new limit leaves another deck's new cards", async ({ request }) => {
+  const suffix = Date.now().toString(36)
+  const token = await apiLogin(request, "teacher@school1.com", "teach123")
+  const auth = { Authorization: `Bearer ${token}` }
+
+  // A preset allowing exactly one new card/day, shared by both decks, so the
+  // "exhausted" state is reached with a single review (deterministic, and
+  // independent of the local imported decks or the time of day).
+  const presetRes = await request.post(`${API}/deck-options`, {
+    headers: auth,
+    data: { name: `Per-deck cap ${suffix}`, new_per_day: 1 },
+  })
+  expect(presetRes.ok(), "create preset").toBeTruthy()
+  const presetId = ((await presetRes.json()) as { id: number }).id
+
+  let deckA: number | null = null
+  let deckB: number | null = null
+  try {
+    async function createDeck(title: string): Promise<number> {
+      const res = await request.post(`${API}/decks`, {
+        headers: auth,
+        data: { title, description: null, parent_id: null },
+      })
+      expect(res.ok(), `create deck ${title}`).toBeTruthy()
+      const id = ((await res.json()) as { id: number }).id
+
+      const opt = await request.patch(`${API}/decks/${id}/options`, {
+        headers: auth,
+        data: { options_id: presetId },
+      })
+      expect(opt.ok(), `assign preset to ${title}`).toBeTruthy()
+
+      const note = await request.post(`${API}/notes`, {
+        headers: auth,
+        data: {
+          note_type_id: 1,
+          deck_id: id,
+          fields: { Front: `${title} front`, Back: "answer" },
+          tags: [],
+        },
+      })
+      expect(note.ok(), `add a card to ${title}`).toBeTruthy()
+      return id
+    }
+
+    const a = await createDeck(`Cap A ${suffix}`)
+    deckA = a
+    const b = await createDeck(`Cap B ${suffix}`)
+    deckB = b
+
+    // Study deck A's only new card: this fills A's one-new-per-day budget. Before
+    // the fix this also spent the *global* budget, zeroing every other deck.
+    const start = (await (await request.get(`${API}/decks/${a}/study`, { headers: auth })).json()) as {
+      next_card: { card_id: number } | null
+    }
+    expect(start.next_card, "deck A has a new card to study").not.toBeNull()
+    const advance = await request.post(`${API}/decks/${a}/study`, {
+      headers: auth,
+      data: { card_id: start.next_card!.card_id, rating: 3, response_time_ms: null },
+    })
+    expect(advance.ok(), "grade deck A's card").toBeTruthy()
+
+    // Deck B must be unaffected: non-zero new count in both endpoints...
+    const decks = (await (await request.get(`${API}/decks`, { headers: auth })).json()) as Array<{
+      id: number
+      new_count: number | null
+      studyable: boolean
+    }>
+    const bDeck = decks.find((d) => d.id === b)
+    expect(bDeck, "deck B in /decks").toBeTruthy()
+    expect(bDeck!.new_count ?? 0, "deck B new_count from /decks").toBeGreaterThan(0)
+    expect(bDeck!.studyable, "deck B is studyable").toBe(true)
+
+    const counts = (await (await request.get(`${API}/decks/counts`, { headers: auth })).json()) as {
+      decks: Array<{ deck_id: number; new_count: number }>
+    }
+    const bCount = counts.decks.find((d) => d.deck_id === b)
+    expect(bCount, "deck B in /decks/counts").toBeTruthy()
+    expect(bCount!.new_count, "deck B new_count from /decks/counts").toBeGreaterThan(0)
+
+    // ...and it still yields a card to study.
+    const bStart = (await (await request.get(`${API}/decks/${b}/study`, { headers: auth })).json()) as {
+      next_card: unknown
+    }
+    expect(bStart.next_card, "deck B still yields a new card").not.toBeNull()
+  } finally {
+    for (const id of [deckA, deckB]) {
+      if (id !== null) {
+        await request.delete(`${API}/decks/${id}?cascade=true`, { headers: auth }).catch(() => {})
+      }
+    }
+    await request.delete(`${API}/deck-options/${presetId}`, { headers: auth }).catch(() => {})
+  }
 })
 
 test("preferences dialog populates from the server and saves", async ({ page }, info) => {
