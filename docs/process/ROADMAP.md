@@ -2389,10 +2389,44 @@ Answer-key bindings are form-factor specific (shell-owned).
       like theme/answer keys), forward save. *(shell `settings-dialog.tsx`: a
       Preferences dialog on the sidebar account menu — Scheduling form wired to
       `PreferencesRequested`/`PreferencesSave`, plus a client-only Appearance/
-      Theme section. Answer-keys deferred until study keyboard shortcuts land
-      (US-4.17/4.18). Verified live via the Playwright smoke harness.)*
+      Theme section. Answer-key defaults now ship with the reviewer keymap
+      (`a5c76de`); rebinding is deferred to US-4.20. Verified live via the
+      Playwright smoke harness.)*
 
 **Status — done (2026-12).** Core `9327c6d` + shell `settings-dialog.tsx`.
+
+---
+
+### US-4.20 — Keyboard shortcut customisation (deferred)
+
+**As** a signed-in user,
+**I want** to view and rebind the reviewer keyboard shortcuts (show answer,
+Again/Hard/Good/Easy, replay audio),
+**so that** the app fits my muscle memory and my form factor.
+
+**Background**
+
+The reviewer ships Anki's default keymap in the shell as of `a5c76de`:
+`Space`/`Enter` show the answer, then select **Good**; `1`/`2`/`3`/`4` select
+Again/Hard/Good/Easy once revealed; `R` replays audio. They are **hard-coded** in
+`client/shells/react/app/components/study.tsx` — there is no persisted binding
+store and no user-facing remapping. Stock Anki only offers this via add-ons, so
+this is an Anjuman extension, not an Anki-parity gap.
+
+**Deferred because** it needs (a) a persisted per-user (or per-shell) binding
+store, (b) an editing UI in Preferences that itself has to handle shortcut
+capture and IME safely, and (c) form-factor-specific defaults once more shells
+land. No work now; the hard-coded defaults stay.
+
+**Acceptance criteria** (when picked up)
+
+- [ ] Reviewer keys resolve through a binding map (seeded with the current
+defaults) instead of literal key checks.
+- [ ] Users can view and rebind keys in Preferences; bindings persist and are
+shell-scoped.
+- [ ] Conflict detection (two actions on one key) plus a reset-to-defaults action.
+- [ ] Keyboard handling still ignores typing, IME composition, and open dialogs;
+add a test named after each criterion.
 
 ---
 
