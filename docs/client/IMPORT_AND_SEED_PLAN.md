@@ -5,7 +5,9 @@
 > Phase 4 **core runtime done** (shell iframe + browser tests pending). Phase 8
 > **core import API done** (`POST /import` + core events/views); shell UI pending.
 > **This is a reference plan, not a carve-out.** It is deliberately named outside
-> the ignored `docs/client/CARVEOUT_*.md` glob so it stays tracked.
+> the ignored `docs/client/CARVEOUT_*.md` glob so it stays tracked. **What actually
+> shipped** (feature-by-feature, with code locations and commands) is recorded in
+> [`../support/anki-parity.md`](../support/anki-parity.md).
 >
 > **Ownership:** the machinery (parser, migrations, renderer, media, JS sandbox,
 > simulator) is **core/server** work (`contracts/`, `server/`, `client/shared/`,
