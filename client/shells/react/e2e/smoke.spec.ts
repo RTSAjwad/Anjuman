@@ -9,6 +9,7 @@ import { resolve } from "node:path"
 // Screenshots land in e2e/artifacts/*.png for inspection.
 
 const ARTIFACTS = resolve("e2e/artifacts")
+const API = "http://127.0.0.1:3000"
 
 // Console errors that are environmental noise, not app bugs.
 const IGNORE_CONSOLE = [
@@ -331,6 +332,115 @@ test("admin: browser is empty without deck access", async ({ page }, info) => {
   await expect(page.getByText("No results.")).toBeVisible()
 
   await shot(page, "admin-browser-empty")
+  await assertClean(info, errs)
+})
+
+test("collaborator on a parent deck sees the subdeck in decks + browser", async ({ page, request }, info) => {
+  const errs = track(page)
+  const suffix = Date.now().toString(36)
+  const collabEmail = `collab-smoke-${suffix}@school1.com`
+  const parentTitle = `Smoke Parent ${suffix}`
+  const childTitle = `Smoke Child ${suffix}`
+  const childFront = `Smoke subdeck card ${suffix}`
+
+  async function apiLogin(email: string, password: string): Promise<string> {
+    const res = await request.post(`${API}/auth/login`, { data: { email, password } })
+    expect(res.ok(), `login ${email}`).toBeTruthy()
+    return ((await res.json()) as { token: string }).token
+  }
+
+  const adminToken = await apiLogin("admin@school1.com", "admin123")
+  const ownerToken = await apiLogin("teacher@school1.com", "teach123")
+
+  // A fresh teacher collaborator. (POST /users is currently unauthenticated —
+  // flagged to core separately.)
+  const userRes = await request.post(`${API}/users`, {
+    data: {
+      school_id: 1,
+      email: collabEmail,
+      password: "teach123",
+      role: "teacher",
+      first_name: "Collab",
+      last_name: "Smoke",
+    },
+  })
+  expect(userRes.ok(), "create collaborator").toBeTruthy()
+  const collabId = ((await userRes.json()) as { id: number }).id
+
+  let parentId: number | null = null
+  try {
+    // Alice owns a parent deck; the child deck holds one card/note. The parent
+    // (not the child) is shared with the collaborator.
+    const parentRes = await request.post(`${API}/decks`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+      data: { title: parentTitle, description: null, parent_id: null },
+    })
+    expect(parentRes.ok(), "create parent deck").toBeTruthy()
+    parentId = ((await parentRes.json()) as { id: number }).id
+
+    const childRes = await request.post(`${API}/decks`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+      data: { title: childTitle, description: null, parent_id: parentId },
+    })
+    expect(childRes.ok(), "create child deck").toBeTruthy()
+    const childId = ((await childRes.json()) as { id: number }).id
+
+    const noteRes = await request.post(`${API}/notes`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+      data: {
+        note_type_id: 1,
+        deck_id: childId,
+        fields: { Front: childFront, Back: "answer" },
+        tags: [],
+      },
+    })
+    expect(noteRes.ok(), "create subdeck note").toBeTruthy()
+
+    const shareRes = await request.post(`${API}/decks/${parentId}/share`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+      data: { user_id: collabId },
+    })
+    expect(shareRes.ok(), "share parent deck").toBeTruthy()
+
+    // --- UI: the collaborator signs in with the form (no quick-login button). ---
+    await page.goto("/")
+    await page.getByLabel("Email").fill(collabEmail)
+    await page.getByLabel("Password").fill("teach123")
+    await page.getByRole("button", { name: "Sign in", exact: true }).click()
+    await expect(page.getByRole("tab", { name: "Stats" })).toBeVisible({ timeout: 20_000 })
+
+    // Deck list: the child is listed under the parent and studyable (a button).
+    const parentRow = page.getByRole("treeitem").filter({ hasText: parentTitle })
+    await expect(parentRow).toBeVisible()
+    await parentRow.locator("button").first().click()
+    await expect(page.getByRole("button", { name: childTitle, exact: true })).toBeVisible()
+    await shot(page, "collaborator-subdeck-decks")
+
+    // Browser: the subdeck's card and note are visible to the collaborator.
+    await openNav(page, "Browser")
+    await expect(page.locator('[data-browser-loading="false"]')).toBeVisible()
+    await expect(page.getByText(childFront).first()).toBeVisible()
+    await shot(page, "collaborator-subdeck-cards")
+
+    await page.getByRole("tab", { name: "Notes", exact: true }).click()
+    await expect(page.locator('[data-browser-loading="false"]')).toBeVisible()
+    await expect(page.getByText(childFront).first()).toBeVisible()
+  } finally {
+    // Cleanup the fixture rows so the shared dev DB stays tidy.
+    if (parentId !== null) {
+      await request
+        .delete(`${API}/decks/${parentId}?cascade=true`, {
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        })
+        .catch(() => {})
+    }
+    await request
+      .delete(`${API}/users/${collabId}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      })
+      .catch(() => {})
+  }
+
   await assertClean(info, errs)
 })
 
