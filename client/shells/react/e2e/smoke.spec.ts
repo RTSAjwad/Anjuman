@@ -352,9 +352,10 @@ test("collaborator on a parent deck sees the subdeck in decks + browser", async 
   const adminToken = await apiLogin("admin@school1.com", "admin123")
   const ownerToken = await apiLogin("teacher@school1.com", "teach123")
 
-  // A fresh teacher collaborator. (POST /users is currently unauthenticated —
-  // flagged to core separately.)
+  // A fresh teacher collaborator. POST /users is admin-only; use the admin
+  // bearer and the admin's own school (school 1).
   const userRes = await request.post(`${API}/users`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
     data: {
       school_id: 1,
       email: collabEmail,
