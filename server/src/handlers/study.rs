@@ -213,31 +213,6 @@ struct SeenToday {
     interday_seen: i64,
 }
 
-async fn seen_today(db: &sqlx::PgPool, student_id: i64) -> Result<SeenToday, StatusCode> {
-    let day_start = start_of_day(db, student_id).await;
-    let row = sqlx::query!(
-        r#"
-        SELECT
-            COALESCE(SUM(CASE WHEN state_before = 'new' THEN 1 ELSE 0 END), 0) as "new_seen!: i64",
-            COALESCE(SUM(CASE WHEN state_before = 'review' THEN 1 ELSE 0 END), 0) as "review_seen!: i64",
-            COALESCE(SUM(CASE WHEN state_before IN ('learning', 'relearning') AND interday THEN 1 ELSE 0 END), 0) as "interday_seen!: i64"
-        FROM reviews
-        WHERE student_id = $1 AND reviewed_at >= $2
-        "#,
-        student_id,
-        day_start
-    )
-    .fetch_one(db)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(SeenToday {
-        new_seen: row.new_seen,
-        review_seen: row.review_seen,
-        interday_seen: row.interday_seen,
-    })
-}
-
 /// Today's already-reviewed counts, bucketed by the card's own deck within a
 /// deck subtree. Used for per-subdeck daily-limit caps (US-2.7).
 ///
@@ -292,15 +267,25 @@ async fn subdeck_seen_today(
         .collect())
 }
 
-/// Per-deck remaining daily budget for every deck in `deck_id`'s subtree,
-/// as a map of `deck_id -> (new_remaining, review_remaining)`. Each remaining
-/// = effective_limit - seen_today (floored at 0).
+/// Per-subdeck remaining daily budget for every deck in `deck_id`'s subtree,
+/// plus the subtree-wide "seen today" aggregate.
+///
+/// `budgets` maps `deck_id -> (new_remaining, review_remaining)`, each = that
+/// deck's effective limit − what has been studied *in that deck* today (floored
+/// at 0). `seen` sums those per-deck counts across the subtree and feeds the
+/// interleaver, so the session is scoped to the deck being studied — not the
+/// whole collection (Anki's limits are per deck).
+struct SubdeckBudgets {
+    budgets: std::collections::HashMap<i64, (i64, i64)>,
+    seen: SeenToday,
+}
+
 async fn subdeck_remaining_budgets(
     db: &sqlx::PgPool,
     student_id: i64,
     deck_id: i64,
     today: chrono::NaiveDate,
-) -> Result<std::collections::HashMap<i64, (i64, i64)>, StatusCode> {
+) -> Result<SubdeckBudgets, StatusCode> {
     // Discover the subtree deck ids.
     let ids: Vec<i64> = sqlx::query!(
         r#"
@@ -320,24 +305,34 @@ async fn subdeck_remaining_budgets(
     .map(|r| r.id)
     .collect();
 
-    let seen = subdeck_seen_today(db, student_id, deck_id).await?;
+    let seen_rows = subdeck_seen_today(db, student_id, deck_id).await?;
 
     let mut budgets = std::collections::HashMap::with_capacity(ids.len());
-    for id in ids {
+    for id in &ids {
         let (new_limit, review_limit) =
-            crate::deck_options::effective_daily_limits(db, id, today)
+            crate::deck_options::effective_daily_limits(db, *id, today)
                 .await
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let s = seen.iter().find(|s| s.deck_id == id);
+        let s = seen_rows.iter().find(|s| s.deck_id == *id);
         let new_seen = s.map(|s| s.new_seen).unwrap_or(0);
         // Interday learning shares the review limit (Anki's `LimitKind::Review`).
-        let review_seen = s
-            .map(|s| s.review_seen + s.interday_seen)
-            .unwrap_or(0);
-        budgets.insert(id, ((new_limit - new_seen).max(0), (review_limit - review_seen).max(0)));
+        let review_seen = s.map(|s| s.review_seen + s.interday_seen).unwrap_or(0);
+        budgets.insert(*id, ((new_limit - new_seen).max(0), (review_limit - review_seen).max(0)));
     }
 
-    Ok(budgets)
+    // Aggregate the per-deck rows (decks with no study today contribute 0).
+    let mut seen = SeenToday {
+        new_seen: 0,
+        review_seen: 0,
+        interday_seen: 0,
+    };
+    for s in &seen_rows {
+        seen.new_seen += s.new_seen;
+        seen.review_seen += s.review_seen;
+        seen.interday_seen += s.interday_seen;
+    }
+
+    Ok(SubdeckBudgets { budgets, seen })
 }
 
 /// Limit-aware, due-now per-state counts for a student's deck subtree.
@@ -351,24 +346,18 @@ pub async fn deck_counts_for_student(
     student_id: i64,
     deck_id: i64,
 ) -> Result<StudyCounts, StatusCode> {
-    let seen = seen_today(db, student_id).await?;
     let learn_ahead = learn_ahead_seconds(db, student_id).await;
     let day_start = start_of_day(db, student_id).await;
     let now = Utc::now();
     let learn_ahead_deadline = now + Duration::seconds(learn_ahead);
 
-    // Selected deck's effective limits + per-subdeck remaining budgets (US-2.7).
-    let (selected_new, selected_review) =
-        crate::deck_options::effective_daily_limits(db, deck_id, day_start.date_naive())
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let selected_new_remaining = (selected_new - seen.new_seen).max(0);
-    // Interday learning shares the review limit.
-    let selected_review_remaining =
-        (selected_review - (seen.review_seen + seen.interday_seen)).max(0);
-
+    // Per-deck remaining budgets across the subtree — each deck's own effective
+    // limit minus what was studied *in that deck* today. This is the single cap;
+    // there is no separate collection-wide budget (Anki limits are per deck, so
+    // exhausting one deck's new cards must not zero another's).
     let budgets = subdeck_remaining_budgets(db, student_id, deck_id, day_start.date_naive())
-        .await?;
+        .await?
+        .budgets;
 
     // Per-subdeck physical due-now counts, grouped by the card's own deck, so
     // each subdeck's own remaining budget can cap its contribution.
@@ -420,9 +409,9 @@ pub async fn deck_counts_for_student(
     }
 
     Ok(StudyCounts {
-        new_count: new_total.min(selected_new_remaining),
+        new_count: new_total,
         learning_count: learning_total,
-        review_count: review_total.min(selected_review_remaining),
+        review_count: review_total,
         relearning_count: relearning_total,
     })
 }
@@ -502,25 +491,18 @@ async fn next_due_card(
     student_id: i64,
     deck_id: i64,
 ) -> Result<Option<CardRow>, StatusCode> {
-    let seen = seen_today(db, student_id).await?;
     let learn_ahead = learn_ahead_seconds(db, student_id).await;
     let day_start = start_of_day(db, student_id).await;
     let now = Utc::now();
 
-    // Selected deck's effective daily limits + its own remaining budget (US-2.6)
-    // and the per-subdeck remaining budgets (US-2.7).
-    let (selected_new, selected_review) =
-        crate::deck_options::effective_daily_limits(db, deck_id, day_start.date_naive())
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let selected_new_remaining = (selected_new - seen.new_seen).max(0);
-    // Interday learning shares the review limit (Anki's `LimitKind::Review`).
-    let selected_review_remaining =
-        (selected_review - (seen.review_seen + seen.interday_seen)).max(0);
-
-    // Per-subdeck budgets as a stable, id-ordered set of parallel arrays for the
-    // UNNEST join below.
-    let budgets = subdeck_remaining_budgets(db, student_id, deck_id, day_start.date_naive()).await?;
+    // Per-deck remaining budgets (US-2.6/2.7) plus the subtree-scoped "seen today"
+    // aggregate for the interleaver. Each deck is gated by its *own* remaining
+    // budget in the SQL below — there is no collection-wide budget, so exhausting
+    // one deck's new cards does not block studying new cards in another.
+    let subdeck =
+        subdeck_remaining_budgets(db, student_id, deck_id, day_start.date_naive()).await?;
+    let seen = subdeck.seen;
+    let budgets = subdeck.budgets;
     let mut subdeck_ids: Vec<i64> = budgets.keys().copied().collect();
     subdeck_ids.sort_unstable();
     let subdeck_new_rem: Vec<i64> = subdeck_ids.iter().map(|id| budgets[id].0).collect();
@@ -762,7 +744,7 @@ async fn next_due_card(
            AND dos.kind = (CASE scs.state WHEN 'relearning' THEN 'relearning' ELSE 'learning' END)::step_kind
            AND dos.step_index = scs.step_index
         JOIN note_type_templates tpl ON tpl.id = c.template_id
-        JOIN UNNEST($7::bigint[], $8::bigint[], $9::bigint[]) AS budget(deck_id, new_rem, review_rem)
+        JOIN UNNEST($5::bigint[], $6::bigint[], $7::bigint[]) AS budget(deck_id, new_rem, review_rem)
             ON budget.deck_id = c.deck_id
         WHERE c.deck_id IN (
             WITH RECURSIVE subtree(id) AS (
@@ -776,8 +758,8 @@ async fn next_due_card(
           AND (scs.buried_at IS NULL OR scs.buried_at < $3)
           AND (
                 (scs.state IN ('learning', 'relearning') AND scs.due_at <= $4)
-             OR (scs.state = 'review' AND scs.due_at <= $4 AND $5::bigint > 0 AND budget.review_rem > 0)
-             OR ((scs.state = 'new' OR scs.card_id IS NULL) AND $6::bigint > 0 AND budget.new_rem > 0)
+             OR (scs.state = 'review' AND scs.due_at <= $4 AND budget.review_rem > 0)
+             OR ((scs.state = 'new' OR scs.card_id IS NULL) AND budget.new_rem > 0)
           )
         ORDER BY
             {class_case},
@@ -795,8 +777,6 @@ async fn next_due_card(
         .bind(deck_id)
         .bind(day_start)
         .bind(now)
-        .bind(selected_review_remaining)
-        .bind(selected_new_remaining)
         .bind(&subdeck_ids)
         .bind(&subdeck_new_rem)
         .bind(&subdeck_review_rem)
