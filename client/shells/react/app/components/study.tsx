@@ -38,6 +38,7 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
 import { EllipsisVertical, Flag, Volume2 } from "lucide-react";
@@ -159,6 +160,15 @@ type ReviewerKey = {
   editable: boolean;
 };
 
+// Replay the current study card's audio via the sandbox bridge. StudyControls
+// (the actions menu) and StudyCard (which owns the iframe) are separate
+// components; there is exactly one study iframe, so a direct lookup is enough.
+export function replayStudyAudio() {
+  document
+    .querySelector<HTMLIFrameElement>('iframe[title="Study card"]')
+    ?.contentWindow?.postMessage({ type: "anki:replay" }, "*");
+}
+
 function StudyCard({
   card,
   studyFrame,
@@ -195,12 +205,6 @@ function StudyCard({
   const requested = useRef<string | null>(null);
   const inFlight = useRef<string | null>(null);
 
-  // Replay the current side's audio (Anki "R"). The server-owned document holds
-  // the media and the shim handles playback; the host only signals it.
-  const replay = useCallback(() => {
-    iframeRef.current?.contentWindow?.postMessage({ type: "anki:replay" }, "*");
-  }, []);
-
   // Shared Anki reviewer keymap, used for host `keydown` and for keys the
   // sandbox shim forwards from inside the card iframe. Returns true when the key
   // was consumed (so the host listener can preventDefault).
@@ -216,7 +220,7 @@ function StudyCard({
       // R replays audio; Space/Enter show the answer then select Good; 1-4 pick
       // Again/Hard/Good/Easy once the answer is shown.
       if (key === "r" || key === "R") {
-        replay();
+        replayStudyAudio();
         return true;
       }
 
@@ -256,7 +260,7 @@ function StudyCard({
       }
       return false;
     },
-    [replay, revealed, update, card.buried, card.suspended],
+    [revealed, update, card.buried, card.suspended],
   );
 
   // Keep the latest keymap reachable from the (once-registered) message bridge.
@@ -393,15 +397,6 @@ function StudyCard({
         </div>
       )}
       <div className="flex shrink-0 items-center justify-center gap-2 px-6 py-4">
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={replay}
-          aria-label="Replay audio"
-          title="Replay audio (R)"
-        >
-          <Volume2 />
-        </Button>
         {revealed ? (
           <div className="flex flex-wrap justify-center gap-2">
             <AnswerButton label="Again" interval={intervalFor(1)} variant="destructive" onAnswer={() => update(eventAnswer(1))} />
@@ -511,14 +506,24 @@ export function StudyControls({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-44">
           <DropdownMenuGroup>
+            <DropdownMenuItem onClick={() => replayStudyAudio()}>
+              <Volume2 className="size-4" />
+              Replay audio
+              <DropdownMenuShortcut>R</DropdownMenuShortcut>
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
             <DropdownMenuLabel>Card Actions</DropdownMenuLabel>
             <DropdownMenuItem onClick={() => update(card.buried ? eventUnburyCard() : eventBuryCard())}>
               {card.buried ? "Unbury Card" : "Bury Card"}
+              <DropdownMenuShortcut>-</DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={() => update(card.suspended ? eventUnsuspendCard() : eventSuspendCard())}
             >
               {card.suspended ? "Unsuspend Card" : "Suspend Card"}
+              <DropdownMenuShortcut>@</DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => setRescheduleOpen(true)}>Reschedule</DropdownMenuItem>
             <DropdownMenuItem onClick={() => update(eventResetCard())}>Reset Card</DropdownMenuItem>
@@ -526,8 +531,14 @@ export function StudyControls({
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
             <DropdownMenuLabel>Note Actions</DropdownMenuLabel>
-            <DropdownMenuItem onClick={() => update(eventBuryNote())}>Bury Note</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => update(eventSuspendNote())}>Suspend Note</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => update(eventBuryNote())}>
+              Bury Note
+              <DropdownMenuShortcut>=</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => update(eventSuspendNote())}>
+              Suspend Note
+              <DropdownMenuShortcut>!</DropdownMenuShortcut>
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={onDuplicateNote} disabled={!canManageNotes}>Duplicate Note</DropdownMenuItem>
             <DropdownMenuItem onClick={() => setDeleteOpen(true)} disabled={!canManageNotes}>Delete Note</DropdownMenuItem>
           </DropdownMenuGroup>

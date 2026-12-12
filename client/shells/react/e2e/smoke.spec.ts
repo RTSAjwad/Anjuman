@@ -251,14 +251,18 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   const cardBody = page.frameLocator('iframe[title="Study card"]').locator("body")
   await expect(cardBody).toContainText(/\S/)
 
-  // Audio: the frame opts into autoplay, and the reviewer exposes Replay (a
-  // toolbar button + the R shortcut) which signals the server-owned document
-  // over the postMessage bridge. The seeded cards have no sound, so this is a
-  // no-op playback — it asserts the wiring, not the audio itself.
+  // Audio: the frame opts into autoplay, and the actions menu exposes "Replay
+  // audio" (R) which signals the server-owned document over the postMessage
+  // bridge. The seeded cards have no sound, so this is a no-op playback — it
+  // asserts the wiring (and shortcut hints), not the audio itself.
   await expect(cardFrame).toHaveAttribute("allow", /autoplay/)
-  const replayButton = page.getByRole("button", { name: "Replay audio", exact: true })
-  await expect(replayButton).toBeVisible()
-  await replayButton.click()
+  await page.getByRole("button", { name: "Card actions" }).click()
+  const replayItem = page.getByRole("menuitem", { name: /Replay audio/ })
+  await expect(replayItem).toBeVisible()
+  await expect(replayItem.locator('[data-slot="dropdown-menu-shortcut"]')).toHaveText("R")
+  const buryItem = page.getByRole("menuitem", { name: /Bury Card/ })
+  await expect(buryItem.locator('[data-slot="dropdown-menu-shortcut"]')).toHaveText("-")
+  await replayItem.click()
   await page.keyboard.press("r")
 
   // Reveal via the Anki keyboard shortcut with focus *inside* the card iframe:
