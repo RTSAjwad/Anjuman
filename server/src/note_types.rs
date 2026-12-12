@@ -647,11 +647,11 @@ fn replay_button(name: &str) -> String {
         "<a class=\"replay-button\" href=\"#\" role=\"button\" aria-label=\"Play audio\" \
          title=\"Play audio\" data-pcmd=\"{cmd}\" \
          onclick=\"if(window.pycmd){{pycmd(this.getAttribute('data-pcmd'));}}return false;\">\
-         <svg viewBox=\"0 0 64 64\" aria-hidden=\"true\" focusable=\"false\">\
-         <circle cx=\"32\" cy=\"32\" r=\"30\" class=\"replay-button-bg\"/>\
-         <path d=\"M16 26h8l10-8v28l-10-8h-8z\" class=\"replay-button-fg\"/>\
-         <path d=\"M42 24a11 11 0 0 1 0 16\" class=\"replay-button-wave\"/>\
-         <path d=\"M46 18a18 18 0 0 1 0 28\" class=\"replay-button-wave\"/>\
+         <svg viewBox=\"0 0 32 32\" aria-hidden=\"true\" focusable=\"false\">\
+         <circle cx=\"16\" cy=\"16\" r=\"15\"/>\
+         <path d=\"M10 13h4l5-4v14l-5-4h-4z\"/>\
+         <path d=\"M21.4 12.3a5.2 5.2 0 0 1 0 7.4l-1.2-.9a3.7 3.7 0 0 0 0-5.6z\"/>\
+         <path d=\"M23.6 9.9a8.6 8.6 0 0 1 0 12.2l-1.2-.9a7 7 0 0 0 0-10.4z\"/>\
          </svg></a>"
     )
 }
@@ -1034,6 +1034,33 @@ mod tests {
         assert!(out.contains("pycmd"), "the control must call pycmd: {out}");
         assert!(!out.contains("<audio"), "no bare <audio> element: {out}");
         assert!(!out.contains("[sound:"), "no literal sound tag: {out}");
+    }
+
+    /// The `[sound:]` replay control matches Anki's DOM: an anchor with the
+    /// `.replay-button` class wrapping an inline `<svg>` (32-unit) with a
+    /// `<circle>` and `<path>`s, and no per-element classes — the CSS hooks are
+    /// `svg circle` / `svg path`.
+    #[test]
+    fn replay_control_matches_anki_dom() {
+        let f = fields_of(&[("Front", "[sound:a.mp3]")]);
+        let mut media = HashMap::new();
+        media.insert("a.mp3".to_string(), "/media/2".to_string());
+        let ctx = RenderContext {
+            media: Some(&media),
+            ..RenderContext::default()
+        };
+        let out = render_side("{{Front}}", &f, &ctx, Side::Front, None);
+        assert!(out.contains("<a class=\"replay-button\""), "{out}");
+        assert!(out.contains("<svg viewBox=\"0 0 32 32\""), "{out}");
+        assert!(out.contains("<circle cx=\"16\" cy=\"16\" r=\"15\"/>"), "{out}");
+        assert!(out.contains("<path"), "{out}");
+        // No per-element classes (Anki themes via `svg circle` / `svg path`).
+        assert!(!out.contains("replay-button-bg"), "{out}");
+        assert!(!out.contains("replay-button-fg"), "{out}");
+        assert!(!out.contains("replay-button-wave"), "{out}");
+        // The click behaviour is unchanged.
+        assert!(out.contains("data-pcmd=\"play:a.mp3\""), "{out}");
+        assert!(out.contains("pycmd"), "{out}");
     }
 
     #[test]

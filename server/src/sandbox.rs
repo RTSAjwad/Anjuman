@@ -340,23 +340,18 @@ body.night_mode { background-color: #000; color: #fff; }\n\
 const NIGHT_MODE_ANKIDROID_DARK_EXTRA: &str = "\
 body.ankidroid_dark_mode { background-color: #303030; }\n";
 
-/// Anki-style replay control for a `[sound:]` tag: a round speaker button. The
-/// icon is inline SVG (so it needs no external asset and no network).
+/// Anki's reviewer `replay-button` rules, verbatim (`ts/reviewer/reviewer.scss`).
+/// The theming hooks are the `replay-button` class and the element selectors
+/// `svg circle` / `svg path` (no per-element classes). Injected **before** the
+/// note-type styling so deck-authored `.replay-button …` rules win at equal
+/// specificity — matching Anki, where `reviewer.css` precedes the card's inline
+/// `<style>`. Desktop keeps the white disc / grey glyph in both themes;
+/// AnkiDroid's night override lives in its style base.
 const AUDIO_BASE: &str = "\
-.replay-button { display: inline-block; width: 1.6em; height: 1.6em; \
-  vertical-align: middle; line-height: 0; text-decoration: none; cursor: pointer; }\n\
-.replay-button svg { width: 100%; height: 100%; }\n\
-.replay-button-bg { fill: #ffffff; stroke: #8a8a8a; stroke-width: 2; }\n\
-.replay-button-fg { fill: #8a8a8a; stroke: #8a8a8a; stroke-width: 1.5; stroke-linejoin: round; }\n\
-.replay-button-wave { fill: none; stroke: #8a8a8a; stroke-width: 3; stroke-linecap: round; }\n";
-
-/// Night-mode overrides for the replay control (lightened strokes/fills).
-/// Injected only when `night_mode` is set, so light documents never mention
-/// `nightMode`.
-const AUDIO_NIGHT: &str = "\
-.nightMode .replay-button-bg { fill: #2c2c2c; stroke: #c8c8c8; }\n\
-.nightMode .replay-button-fg { fill: #c8c8c8; stroke: #c8c8c8; }\n\
-.nightMode .replay-button-wave { stroke: #c8c8c8; }\n";
+.replay-button { text-decoration: none; display: inline-flex; vertical-align: middle; margin: 3px; }\n\
+.replay-button svg { width: 40px; height: 40px; }\n\
+.replay-button svg circle { fill: #fff; stroke: #414141; }\n\
+.replay-button svg path { fill: #414141; }\n";
 
 #[must_use]
 pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOptions) -> String {
@@ -388,7 +383,6 @@ pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOpt
             ),
         }
     };
-    let audio_night = if opts.night_mode { AUDIO_NIGHT } else { "" };
     let shim = shim_js();
     // The media map is data; escape `<` so a crafted name cannot break out of
     // the inline `<script>` (JSON escapes it as \u003c).
@@ -408,7 +402,7 @@ pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOpt
 <meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<style>\n{styling}\n{night_base}\n{AUDIO_BASE}\n{audio_night}\nhtml,body{{margin:0;padding:0;}}\nimg{{max-width:100%;}}\n</style>\n\
+<style>\n{AUDIO_BASE}\n{styling}\n{night_base}\nhtml,body{{margin:0;padding:0;}}\nimg{{max-width:100%;}}\n</style>\n\
 </head>\n\
 <body class=\"{body_class}\">\n\
 <script>window.__anjumanMedia = {media_json}; window.__anjumanAutoPlay = {autoplay}; window.__anjumanReplay = {replay_json};</script>\n\
@@ -739,12 +733,15 @@ mod tests {
     #[test]
     fn document_injects_replay_button_styles() {
         let light = build_card_document("x", "", &SandboxOptions::default());
-        assert!(light.contains(".replay-button"), "replay-button CSS present");
+        assert!(
+            light.contains(".replay-button svg circle { fill: #fff; stroke: #414141; }"),
+            "replay-button base present: {light}"
+        );
         assert!(
             !light.contains("nightMode"),
             "light doc must not mention nightMode: {light}"
         );
-
+        // Anki desktop keeps the same white disc / grey glyph in night mode.
         let night = build_card_document(
             "x",
             "",
@@ -754,9 +751,43 @@ mod tests {
             },
         );
         assert!(
-            night.contains(".nightMode .replay-button-bg"),
-            "night variant present in night doc"
+            night.contains(".replay-button svg path { fill: #414141; }"),
+            "base present in night doc: {night}"
         );
+        assert!(
+            !night.contains("replay-button-bg")
+                && !night.contains("replay-button-fg")
+                && !night.contains("replay-button-wave"),
+            "no per-element replay classes: {night}"
+        );
+    }
+
+    #[test]
+    fn document_replay_base_uses_anki_selectors() {
+        let doc = build_card_document("x", "", &SandboxOptions::default());
+        assert!(
+            doc.contains(".replay-button svg circle { fill: #fff; stroke: #414141; }"),
+            "{doc}"
+        );
+        assert!(doc.contains(".replay-button svg path { fill: #414141; }"), "{doc}");
+        assert!(doc.contains(".replay-button svg { width: 40px; height: 40px; }"), "{doc}");
+        // The theming hooks are `svg circle` / `svg path`, not per-element classes.
+        assert!(!doc.contains("replay-button-bg"), "{doc}");
+    }
+
+    #[test]
+    fn author_audio_css_overrides_the_base() {
+        // The audio base must precede the note-type styling (as in Anki, where
+        // reviewer.css precedes the card's inline <style>), so an author
+        // `.replay-button svg path {…}` rule wins at equal specificity.
+        let doc = build_card_document(
+            "x",
+            ".replay-button svg path { fill: red; }",
+            &SandboxOptions::default(),
+        );
+        let base_pos = doc.find(".replay-button svg path { fill: #414141; }").expect("base");
+        let styling_pos = doc.find("fill: red;").expect("styling");
+        assert!(base_pos < styling_pos, "base must precede author styling: {doc}");
     }
 
     #[test]
