@@ -1,7 +1,7 @@
 "use client"
 
 import { Sun, Moon, SunMoon } from "lucide-react";
-import { useCardDarkStyle, useTheme, type CardDarkStyle } from "../lib/theme-provider";
+import { useCardDarkStyle, useCardFade, useTheme, type CardDarkStyle } from "../lib/theme-provider";
 import { Button } from "./ui/button";
 import {
   DropdownMenu,
@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuCheckboxItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "./ui/dropdown-menu";
@@ -32,6 +33,7 @@ const CARD_STYLE_OPTIONS = [
 export function ThemeSelector() {
   const { theme, setTheme } = useTheme();
   const { cardDarkStyle, setCardDarkStyle } = useCardDarkStyle();
+  const { cardFade, setCardFade } = useCardFade();
 
   const ValueIcon = OPTIONS.find((o) => o.value === theme)?.Icon ?? Sun;
 
@@ -73,6 +75,15 @@ export function ThemeSelector() {
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuCheckboxItem
+            checked={cardFade}
+            onCheckedChange={(checked) => setCardFade(checked)}
+          >
+            Fade in new card
+          </DropdownMenuCheckboxItem>
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );
