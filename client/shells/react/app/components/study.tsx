@@ -416,7 +416,7 @@ function StudyCard({
       )}
       <div
         data-study-footer
-        className="flex min-h-[5.5rem] shrink-0 items-center justify-center gap-2 px-6 py-4"
+        className="flex min-h-[4.5rem] shrink-0 items-center justify-center gap-2 p-2"
       >
         {revealed ? (
           <div className="flex flex-wrap justify-center gap-2">
@@ -426,7 +426,7 @@ function StudyCard({
             <AnswerButton label="Easy" interval={intervalFor(4)} onAnswer={() => update(eventAnswer(4))} />
           </div>
         ) : (
-          <Button variant="secondary" onClick={() => setRevealed(true)}>
+          <Button variant="secondary" size="lg" className="min-w-40" onClick={() => setRevealed(true)}>
             Show answer
           </Button>
         )}
