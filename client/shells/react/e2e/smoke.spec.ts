@@ -251,6 +251,12 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   const cardBody = page.frameLocator('iframe[title="Study card"]').locator("body")
   await expect(cardBody).toContainText(/\S/)
 
+  // The bottom bar keeps a constant height across the question/answer sides
+  // (four rating buttons + interval labels are taller than one "Show answer").
+  const studyFooter = page.locator("[data-study-footer]")
+  await expect(studyFooter).toBeVisible()
+  const questionFooterHeight = (await studyFooter.boundingBox())!.height
+
   // Audio: the frame opts into autoplay, and the actions menu exposes "Replay
   // audio" (R) which signals the server-owned document over the postMessage
   // bridge. The seeded cards have no sound, so this is a no-op playback — it
@@ -273,6 +279,8 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await cardBody.click()
   await page.keyboard.press("Space")
   await expect(page.getByRole("button", { name: "Again", exact: true })).toBeVisible()
+  const answerFooterHeight = (await studyFooter.boundingBox())!.height
+  expect(answerFooterHeight, "footer height is stable across sides").toBe(questionFooterHeight)
   await expect(cardBody).toContainText(/\S/)
   await shot(page, "student-study")
 

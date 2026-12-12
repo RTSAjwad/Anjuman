@@ -414,7 +414,10 @@ function StudyCard({
           )}
         </div>
       )}
-      <div className="flex shrink-0 items-center justify-center gap-2 px-6 py-4">
+      <div
+        data-study-footer
+        className="flex min-h-[5.5rem] shrink-0 items-center justify-center gap-2 px-6 py-4"
+      >
         {revealed ? (
           <div className="flex flex-wrap justify-center gap-2">
             <AnswerButton label="Again" interval={intervalFor(1)} variant="destructive" onAnswer={() => update(eventAnswer(1))} />
@@ -448,7 +451,7 @@ function AnswerButton({
       <Button variant={variant} size="lg" onClick={onAnswer}>
         {label}
       </Button>
-      <span className="text-xs text-muted-foreground">{interval}</span>
+      <span className="h-4 text-xs leading-4 text-muted-foreground">{interval}</span>
     </div>
   );
 }
