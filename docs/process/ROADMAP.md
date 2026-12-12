@@ -1380,14 +1380,15 @@ matches nothing.
       `back_pattern` stay bare** (`{{Front}}`, `{{Front}}<hr>{{Back}}`) — no seed
       migration changes template text.
 - [x] The wrapper class reflects the card-type ordinal, matching Anki's
-      `body_classes_for_card_ord`: the base `card` class is **always present** so
-      the note type's `.card { … }` styling applies to every template, plus a
-      1-based `card{ord+1}` suffix on later templates (ordinal 1 →
-      `class="card card2"`; the first template uses `class="card"`). The
-      `render_card`/`render_cards` callsites already pass the template's ordinal.
-      *(Regression fixed: the previous 0-based `card{ord}` dropped the base class
-      and misfired `.card1`/`.card2` by one, leaving second+ templates unstyled in
-      night mode.)*
+      `body_classes_for_card_ord` exactly: the base `card` class is **always
+      present** so the note type's `.card { … }` styling applies to every
+      template, plus a 1-based `card{N}` (`N = ord + 1`; ordinal 0 → `card
+      card1`, ordinal 1 → `card card2`). The study frame puts `card card{N}` on
+      `<body>` (with `nightMode`) and renders the side unwrapped in `<div
+      id="qa">` (Anki's DOM); standalone previews use `<div class="card
+      card{N}">`. *(Regression fixed: the previous 0-based `card{ord}` dropped
+      the base class and misfired `.card1`/`.card2` by one, leaving second+
+      templates unstyled in night mode.)*
 - [x] The renderer does **not** strip or rewrite author HTML *inside* the
       template — it still only expands `{{Field}}`; the `.card` wrapper is added
       *around* the expanded result, never into the author's own markup.

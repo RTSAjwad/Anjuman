@@ -216,6 +216,9 @@ pub struct SandboxOptions {
     /// Autoplay the side's sounds on load. `false` when the deck's
     /// `dont_play_audio_automatically` option is set (Anki parity).
     pub autoplay_audio: bool,
+    /// The 0-based ordinal of the card's template. Used to put Anki's
+    /// `card card{N}` (1-based) classes on `<body>`.
+    pub card_ord: i64,
 }
 
 /// Assemble a self-contained sandboxed card document for one rendered side.
@@ -225,14 +228,13 @@ pub struct SandboxOptions {
 /// the renderer) follows. Feed the result to an iframe with
 /// [`iframe_sandbox_attr`] and no `allow-same-origin`.
 /// Anki's default night-mode base, injected **after** the note-type styling when
-/// `night_mode` is set. The `body.nightMode .card` selector (specificity 0,1,1)
-/// beats an author's plain `.card { background:white; color:black }` (0,1,0), so
-/// note types without their own `.nightMode` rules don't render white-on-light;
-/// an author's higher-specificity `.nightMode …` override still wins. Only LaTeX
-/// and drawings are inverted — never arbitrary images.
+/// `night_mode` is set. The `body.nightMode` (specificity 0,1,1) rule beats an
+/// author's plain `.card { background:white; color:black }` (0,1,0); the
+/// `body.nightMode.card` (0,2,1) variant additionally beats `.card.cardN`
+/// (0,2,0). Only LaTeX and drawings are inverted — never arbitrary images.
 const NIGHT_MODE_BASE: &str = "\
 body.nightMode { background-color: #1f1f1f; color: #e5e5e5; }\n\
-body.nightMode .card { background-color: #1f1f1f; color: #e5e5e5; }\n\
+body.nightMode.card { background-color: #1f1f1f; color: #e5e5e5; }\n\
 .nightMode .latex { filter: invert(100%); }\n\
 .nightMode img.drawing { filter: invert(1) hue-rotate(180deg); }\n";
 
@@ -257,12 +259,14 @@ const AUDIO_NIGHT: &str = "\
 #[must_use]
 pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOptions) -> String {
     let csp = csp(&opts.media_origin);
-    // Anki keeps the `card` class on `<body>` in both themes (`card cardN …
-    // nightMode`); keeping it in night mode preserves any `.card`-scoped styling.
+    // Anki puts `card card{N}` (1-based) on `<body>` (plus `nightMode` in night
+    // mode) and renders the side inside `<div id="qa">`, with no `.card` wrapper
+    // around the content.
+    let card_class = format!("card card{}", opts.card_ord + 1);
     let body_class = if opts.night_mode {
-        "card nightMode"
+        format!("{card_class} nightMode")
     } else {
-        "card"
+        card_class
     };
     let night_base = if opts.night_mode { NIGHT_MODE_BASE } else { "" };
     let audio_night = if opts.night_mode { AUDIO_NIGHT } else { "" };
@@ -285,7 +289,7 @@ pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOpt
 <body class=\"{body_class}\">\n\
 <script>window.__anjumanMedia = {media_json}; window.__anjumanAutoPlay = {autoplay};</script>\n\
 <script>{shim}</script>\n\
-{rendered_side}\n\
+<div id=\"qa\">{rendered_side}</div>\n\
 </body>\n\
 </html>"
     )
@@ -358,13 +362,14 @@ mod tests {
     #[test]
     fn document_puts_csp_first_and_injects_parts() {
         let doc = build_card_document(
-            "<div class=\"card\">hello <img src=\"/media/1\"></div>",
+            "hello <img src=\"/media/1\">",
             ".card { color: red; }",
             &SandboxOptions {
                 media_origin: "https://media.example".to_string(),
                 night_mode: true,
                 media: Default::default(),
                 autoplay_audio: false,
+                card_ord: 1,
             },
         );
         assert!(doc.starts_with("<!doctype html>"));
@@ -372,15 +377,18 @@ mod tests {
         let script_pos = doc.find("<script>").expect("shim script present");
         assert!(csp_pos < script_pos, "CSP must precede any script");
         assert!(doc.contains(".card { color: red; }"));
-        assert!(doc.contains("<div class=\"card\">hello"));
+        assert!(doc.contains("<body class=\"card card2 nightMode\">"));
+        assert!(doc.contains("<div id=\"qa\">hello <img src=\"/media/1\"></div>"));
         assert!(doc.contains("nightMode"));
-        // The rendered side (including template scripts) is embedded verbatim.
+        // The rendered side is embedded verbatim inside #qa.
         assert!(doc.contains("/media/1"));
+        // The frame has no content `.card` wrapper (Anki puts it on <body>).
+        assert!(!doc.contains("<div class=\"card "), "no inner .card wrapper: {doc}");
     }
 
     #[test]
     fn document_carries_template_scripts_after_shim() {
-        let rendered = "<div class=\"card\"><script>pycmd('ans')</script></div>";
+        let rendered = "<script>pycmd('ans')</script>";
         let doc = build_card_document(rendered, "", &SandboxOptions::default());
         let shim_pos = doc.find("window.pycmd").expect("shim");
         let tmpl_pos = doc.find("pycmd('ans')").expect("template script");
@@ -395,13 +403,14 @@ mod tests {
             "https://m.example/media/7?exp=1&sig=ab".to_string(),
         );
         let doc = build_card_document(
-            "<div class=\"card\">x</div>",
+            "x",
             "",
             &SandboxOptions {
                 media_origin: "https://m.example".to_string(),
                 night_mode: false,
                 media,
                 autoplay_audio: true,
+                card_ord: 0,
             },
         );
         // The map is injected before the shim, and the shim resolves play:.
@@ -419,13 +428,14 @@ mod tests {
         let mut media = std::collections::HashMap::new();
         media.insert("bad</script>x".to_string(), "/media/1".to_string());
         let doc = build_card_document(
-            "<div class=\"card\"></div>",
+            "",
             "",
             &SandboxOptions {
                 media_origin: String::new(),
                 night_mode: false,
                 media,
                 autoplay_audio: false,
+                card_ord: 0,
             },
         );
         // The literal `</script>` from the key must not appear (escaped as \u003c).
@@ -436,13 +446,14 @@ mod tests {
     #[test]
     fn night_mode_injects_base_only_when_night() {
         let night = build_card_document(
-            "<div class=\"card\">x</div>",
+            "x",
             ".card { background:white; color:black; }",
             &SandboxOptions {
                 media_origin: String::new(),
                 night_mode: true,
                 media: Default::default(),
                 autoplay_audio: false,
+                card_ord: 0,
             },
         );
         assert!(night.contains("body.nightMode"), "night base present");
@@ -456,7 +467,7 @@ mod tests {
         assert!(styling_pos < base_pos, "night base must follow the styling");
 
         let light = build_card_document(
-            "<div class=\"card\">x</div>",
+            "x",
             ".card { background:white; color:black; }",
             &SandboxOptions::default(),
         );
@@ -465,8 +476,31 @@ mod tests {
     }
 
     #[test]
+    fn frame_body_carries_ordinal_and_qa_root() {
+        let light = build_card_document("hello", "", &SandboxOptions::default());
+        assert!(light.contains("<body class=\"card card1\">"), "{light}");
+        assert!(light.contains("<div id=\"qa\">hello</div>"), "{light}");
+        assert!(!light.contains("<div class=\"card "), "{light}");
+
+        let night = build_card_document(
+            "hello",
+            "",
+            &SandboxOptions {
+                night_mode: true,
+                card_ord: 1,
+                ..SandboxOptions::default()
+            },
+        );
+        assert!(
+            night.contains("<body class=\"card card2 nightMode\">"),
+            "{night}"
+        );
+        assert!(night.contains("<div id=\"qa\">hello</div>"), "{night}");
+    }
+
+    #[test]
     fn document_injects_replay_button_styles() {
-        let light = build_card_document("<div class=\"card\">x</div>", "", &SandboxOptions::default());
+        let light = build_card_document("x", "", &SandboxOptions::default());
         assert!(light.contains(".replay-button"), "replay-button CSS present");
         assert!(
             !light.contains("nightMode"),
@@ -474,7 +508,7 @@ mod tests {
         );
 
         let night = build_card_document(
-            "<div class=\"card\">x</div>",
+            "x",
             "",
             &SandboxOptions {
                 night_mode: true,
@@ -491,7 +525,7 @@ mod tests {
     fn autoplay_flag_follows_the_option() {
         // Anki plays audio automatically by default…
         let on = build_card_document(
-            "<div class=\"card\">x</div>",
+            "x",
             "",
             &SandboxOptions {
                 autoplay_audio: true,
@@ -502,7 +536,7 @@ mod tests {
 
         // …unless the deck sets `dont_play_audio_automatically`.
         let off = build_card_document(
-            "<div class=\"card\">x</div>",
+            "x",
             "",
             &SandboxOptions {
                 autoplay_audio: false,

@@ -1453,7 +1453,7 @@ async fn render_card_side(
     card_id: i64,
     back: bool,
     media_origin: &str,
-) -> Result<(String, String, std::collections::HashMap<String, String>), (StatusCode, &'static str)> {
+) -> Result<(String, i64, String, std::collections::HashMap<String, String>), (StatusCode, &'static str)> {
     use serde_json::Value;
 
     let row: Option<(i64, i64, i64, i64)> = sqlx::query_as(
@@ -1546,11 +1546,11 @@ async fn render_card_side(
         media: Some(&media),
     };
 
-    let rendered = note_types::render_card_with_context(&nt.templates, template_id, &fields, &ctx)
-        .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "Card render failed"))?;
+    let (side, card_ord) =
+        note_types::render_frame_side(&nt.templates, template_id, &fields, &ctx, back)
+            .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "Card render failed"))?;
 
-    let side = if back { rendered.back } else { rendered.front };
-    Ok((side, nt.styling, media))
+    Ok((side, card_ord, nt.styling, media))
 }
 
 /// `GET /cards/:id/frame?side=front|back&night=true|false` — a self-contained,
@@ -1576,7 +1576,7 @@ pub async fn card_frame(
     let back = matches!(query.side.as_deref(), Some("back"));
     let side = if back { "back" } else { "front" };
     let night = query.night.unwrap_or(false);
-    let (rendered, styling, media) = render_card_side(
+    let (rendered, card_ord, styling, media) = render_card_side(
         &state.db,
         claims.school_id,
         claims.sub,
@@ -1598,6 +1598,7 @@ pub async fn card_frame(
         night_mode: night,
         media,
         autoplay_audio,
+        card_ord,
     };
 
     Ok(Json(CardFrame {

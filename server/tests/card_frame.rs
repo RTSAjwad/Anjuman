@@ -235,23 +235,27 @@ async fn later_template_keeps_base_card_class_in_night_frame() {
     let (status, frame) = get_frame(&app, card_id, "side=front&night=true", &token).await;
     assert_eq!(status, StatusCode::OK);
     let frame = frame.expect("CardFrame body");
-
-    // The note type's `.card` styling is injected, the ord-1 wrapper keeps the
-    // base `.card` class (`card card2`), and the night body keeps `card` too — so
-    // the reading template is styled exactly like the listening one.
+    // The note type's `.card` styling is injected; Anki's structure puts
+    // `card card2` on `<body>` (with `nightMode`) and the side, unwrapped, in
+    // `#qa` — so the reading template is styled exactly like the listening one.
     assert!(
         frame.srcdoc.contains(".card { color: red; }"),
         "styling must be injected: {}",
         frame.srcdoc
     );
     assert!(
-        frame.srcdoc.contains("<div class=\"card card2\">"),
-        "ord-1 wrapper must keep the base .card class: {}",
+        frame.srcdoc.contains("<body class=\"card card2 nightMode\">"),
+        "ord-1 body must carry card card2: {}",
         frame.srcdoc
     );
     assert!(
-        frame.srcdoc.contains("card nightMode"),
-        "night body must keep the base .card class: {}",
+        frame.srcdoc.contains("<div id=\"qa\">Q</div>"),
+        "content must live unwrapped in #qa: {}",
+        frame.srcdoc
+    );
+    assert!(
+        !frame.srcdoc.contains("<div class=\"card "),
+        "no content .card wrapper in the frame: {}",
         frame.srcdoc
     );
 }

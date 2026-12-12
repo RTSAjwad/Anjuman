@@ -298,10 +298,9 @@ pub async fn resolve_media_for_fields_with_origin(
     map
 }
 
-/// Render one template into a `RenderedCard`, wrapping each side in the `.card`
-/// element keyed by the template's ordinal. The back side gets the rendered
-/// front for `{{FrontSide}}`.
-fn render_one_card(template: &Template, fields: &NoteFields, ctx: &RenderContext) -> RenderedCard {
+/// Render one template's front and back (unwrapped), sharing the front render so
+/// the back can expand `{{FrontSide}}`.
+fn render_sides(template: &Template, fields: &NoteFields, ctx: &RenderContext) -> (String, String) {
     let front = render_side(&template.front_pattern, fields, ctx, Side::Front, None);
     let back = render_side(
         &template.back_pattern,
@@ -310,11 +309,39 @@ fn render_one_card(template: &Template, fields: &NoteFields, ctx: &RenderContext
         Side::Back,
         Some(front.as_str()),
     );
+    (front, back)
+}
+
+/// Render one template into a `RenderedCard`, wrapping each side in the
+/// `.card card{N}` element keyed by the template's ordinal. The back side gets
+/// the rendered front for `{{FrontSide}}`.
+fn render_one_card(template: &Template, fields: &NoteFields, ctx: &RenderContext) -> RenderedCard {
+    let (front, back) = render_sides(template, fields, ctx);
     RenderedCard {
         template_id: template.id,
         front: wrap_card(&front, template.ord),
         back: wrap_card(&back, template.ord),
     }
+}
+
+/// Render one template's side **without** the `.card` wrapper, plus the
+/// template's 0-based ordinal.
+///
+/// This is for the sandboxed study frame, which mirrors Anki's DOM: the
+/// `card card{N}` class goes on `<body>` and the content lives, unwrapped, in
+/// `<div id="qa">` (see [`crate::sandbox::build_card_document`]). Standalone
+/// previews (browser / notes / summary) keep using [`RenderedCard`]'s wrapped
+/// sides.
+pub fn render_frame_side(
+    templates: &[Template],
+    template_id: i64,
+    fields: &NoteFields,
+    ctx: &RenderContext,
+    back: bool,
+) -> Option<(String, i64)> {
+    let template = templates.iter().find(|t| t.id == template_id)?;
+    let (front, back_html) = render_sides(template, fields, ctx);
+    Some((if back { back_html } else { front }, template.ord))
 }
 
 // ---------------------------------------------------------------------------
@@ -323,15 +350,10 @@ fn render_one_card(template: &Template, fields: &NoteFields, ctx: &RenderContext
 
 /// The wrapper class for a template at the given 0-based ordinal, matching
 /// Anki's `body_classes_for_card_ord`: the base `.card` class is always present
-/// (so the note type's `.card { … }` styling always applies), plus a 1-based
-/// `.cardN` for later templates (ord 1 → `card card2`). The first template uses
-/// the bare `.card` class.
+/// (so the note type's `.card { … }` styling always applies) plus a 1-based
+/// `.cardN` — ord 0 → `card card1`, ord 1 → `card card2`.
 fn card_wrapper_class(ord: i64) -> String {
-    if ord == 0 {
-        "card".to_string()
-    } else {
-        format!("card card{}", ord + 1)
-    }
+    format!("card card{}", ord + 1)
 }
 
 /// Wrap a rendered card side (front/back) in Anki's per-card `.card` wrapper.
@@ -758,14 +780,14 @@ mod tests {
         let templates = vec![template(10, 0)];
         let rendered = render_card(&templates, 10, &fields()).expect("card rendered");
 
-        assert_eq!(rendered.front, "<div class=\"card\">hola</div>");
-        assert_eq!(rendered.back, "<div class=\"card\">hola<hr>hello</div>");
+        assert_eq!(rendered.front, "<div class=\"card card1\">hola</div>");
+        assert_eq!(rendered.back, "<div class=\"card card1\">hola<hr>hello</div>");
     }
 
-    /// The wrapper class reflects the template's ordinal, Anki-style: `.card` for
-    /// the first template, and `card card{N+1}` (`card card2` for ord 1) for later
-    /// ones — the base `.card` class is always present so the note type's `.card`
-    /// styling applies to every template (regression for US-4.6.1).
+    /// The wrapper class reflects the template's ordinal, matching Anki's
+    /// `body_classes_for_card_ord` for standalone previews: `card card1` for the
+    /// first template, `card card2` for the second — the base `.card` class is
+    /// always present so the note type's `.card` styling applies to every template.
     #[test]
     fn render_cards_suffixes_wrapper_class_by_ordinal() {
         let templates = vec![template(10, 0), template(11, 1)];
@@ -773,7 +795,7 @@ mod tests {
 
         assert_eq!(rendered.len(), 2);
         assert_eq!(rendered[0].template_id, 10);
-        assert!(rendered[0].front.starts_with("<div class=\"card\">"));
+        assert!(rendered[0].front.starts_with("<div class=\"card card1\">"));
         assert_eq!(rendered[1].template_id, 11);
         assert!(
             rendered[1].front.starts_with("<div class=\"card card2\">"),
@@ -783,31 +805,34 @@ mod tests {
         assert!(rendered[1].back.starts_with("<div class=\"card card2\">"));
     }
 
-    /// A note type whose CSS only targets `.card` still styles a card at ord 1 —
-    /// the base `.card` class is present — and the same holds in night mode (body
-    /// and wrapper both carry `.card`), so styling does not depend on the theme.
+    /// In the sandboxed frame the `card cardN` classes live on `<body>` and the
+    /// content is unwrapped inside `#qa` (Anki's structure). A `.card`-only note
+    /// type therefore styles an ord-1 card in night mode too.
     #[test]
     fn later_template_keeps_base_card_class_in_night_mode() {
         let templates = vec![template(20, 0), template(21, 1)];
-        let rendered = render_card_with_context(&templates, 21, &fields(), &RenderContext::default())
-            .expect("rendered");
-        assert!(
-            rendered.front.starts_with("<div class=\"card card2\">"),
-            "ord-1 wrapper keeps .card: {}",
-            rendered.front
-        );
+        let (side, ord) =
+            render_frame_side(&templates, 21, &fields(), &RenderContext::default(), false)
+                .expect("rendered");
+        assert_eq!(ord, 1, "ord-1 template");
+        assert_eq!(side, "hola", "the frame side is unwrapped");
 
         let doc = crate::sandbox::build_card_document(
-            &rendered.front,
+            &side,
             ".card { color: red; }",
             &crate::sandbox::SandboxOptions {
                 night_mode: true,
+                card_ord: ord,
                 ..crate::sandbox::SandboxOptions::default()
             },
         );
         assert!(doc.contains(".card { color: red; }"), "styling injected: {doc}");
-        assert!(doc.contains("<div class=\"card card2\">"), "wrapper keeps .card: {doc}");
-        assert!(doc.contains("card nightMode"), "body keeps card in night mode: {doc}");
+        assert!(
+            doc.contains("<body class=\"card card2 nightMode\">"),
+            "body carries card card2: {doc}"
+        );
+        assert!(doc.contains("<div id=\"qa\">hola</div>"), "content root: {doc}");
+        assert!(!doc.contains("<div class=\"card "), "no inner .card wrapper: {doc}");
     }
 
     /// The renderer keeps author HTML inside the template intact, only wrapping
@@ -820,7 +845,7 @@ mod tests {
 
         assert_eq!(
             rendered.front,
-            "<div class=\"card\"><div class='mine'>hola</div></div>"
+            "<div class=\"card card1\"><div class='mine'>hola</div></div>"
         );
     }
 

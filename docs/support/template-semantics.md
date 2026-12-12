@@ -183,6 +183,12 @@ This keeps stored data Anki-faithful while serving bytes from `/data/media`.
 
 - The note type's `styling` (the `.card { … }` block, 14.8 KB in the sample
   deck) is injected into the card iframe's `<style>`, scoped to that iframe.
+- The study frame mirrors Anki's DOM: the `card card{N}` classes (1-based,
+  `N = template ordinal + 1`) sit on `<body>` (plus `nightMode` in night mode),
+  and the rendered side is placed **unwrapped** in `<div id="qa">` — there is no
+  `.card` wrapper around the content. Standalone previews (browser / notes /
+  summary) instead wrap the side in `<div class="card card{N}">`, so the same
+  `.card`/`.cardN` author rules bind there.
 - Anki's **night mode** adds a `nightMode`/`night_mode` class and honours
   `@media (prefers-color-scheme: dark)`; see
   [`CARVEOUT_CARD_NIGHT_MODE.md`](../client/CARVEOUT_CARD_NIGHT_MODE.md).

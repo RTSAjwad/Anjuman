@@ -205,12 +205,12 @@ async fn note_cards_wrap_front_and_back_in_card_wrapper() {
     let card = &json["notes"][0]["cards"][0];
     assert_eq!(
         card["front"],
-        "<div class=\"card\">hola</div>",
+        "<div class=\"card card1\">hola</div>",
         "front should be wrapped in a .card element, body: {json}"
     );
     assert_eq!(
         card["back"],
-        "<div class=\"card\">hello</div>",
+        "<div class=\"card card1\">hello</div>",
         "back should be wrapped in a .card element, body: {json}"
     );
 }
