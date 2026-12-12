@@ -377,11 +377,17 @@ function StudyCard({
         case "anki:resize":
           // The iframe fills the panel, so no host-side sizing is needed.
           break;
-        case "anki:rendered":
-          // `load` fired, so the document's images have loaded — safe to reveal
-          // (the shell hides the iframe until this arrives).
-          setReadySrcdoc(shownSrcdocRef.current);
+        case "anki:rendered": {
+          // `load` fires once resources are fetched, but images may still be
+          // decoding. Let the (covered) frame paint a couple of frames before
+          // revealing, so its first visible frame is fully drawn — no image
+          // pop-in. The cover shows the matching canvas meanwhile.
+          const ready = shownSrcdocRef.current;
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => setReadySrcdoc(ready));
+          });
           break;
+        }
         case "anki:error":
           // Template-script error: warn (not `console.error`, which the smoke
           // harness treats as a failure).
@@ -419,24 +425,28 @@ function StudyCard({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {displayFrame ? (
-        <div className="flex min-h-0 flex-1" style={{ backgroundColor: cardCanvas }}>
+        <div className="relative flex min-h-0 flex-1" style={{ backgroundColor: cardCanvas }}>
           <iframe
             ref={iframeRef}
             className="w-full min-h-0 flex-1 border-none"
-            style={{
-              backgroundColor: cardCanvas,
-              // Hidden until the document has fully rendered (images loaded), so
-              // a not-yet-ready card never flashes partial content; the wrapper's
-              // matching canvas colour shows through meanwhile. Shown instantly
-              // once ready — no cross-fade (deferred feature, see SHELLS.md §8).
-              opacity: contentReady ? 1 : 0,
-              pointerEvents: contentReady ? "auto" : "none",
-            }}
+            style={{ backgroundColor: cardCanvas }}
             sandbox={displayFrame.sandbox}
             allow="autoplay"
             srcDoc={displayFrame.srcdoc}
             title="Study card"
           />
+          {!contentReady && (
+            // Opaque canvas cover: the iframe stays fully visible (so it actually
+            // paints + decodes images underneath) while we hide it. Removing the
+            // cover reveals already-painted content instantly — no fade, no
+            // partial-content flash.
+            <div
+              data-slot="study-card-cover"
+              className="absolute inset-0"
+              style={{ backgroundColor: cardCanvas }}
+              aria-hidden="true"
+            />
+          )}
         </div>
       ) : (
         <div
