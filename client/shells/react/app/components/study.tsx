@@ -206,11 +206,7 @@ function StudyCard({
     studyFrame.card_id === card.card_id &&
     studyFrame.side === side &&
     studyFrame.night === isDark &&
-    // Until the core learns "anjuman" it normalizes it to "anki"; accept that
-    // echo so the card still renders (Anki palette) instead of stalling on the
-    // loader. Once core accepts "anjuman" the exact match takes over.
-    (studyFrame.card_dark_style === cardStyle ||
-      (cardStyle === "anjuman" && studyFrame.card_dark_style === "anki"));
+    studyFrame.card_dark_style === cardStyle;
   const frame = frameMatches ? studyFrame : null;
 
   // Keep the last successfully rendered frame mounted while the next side/card

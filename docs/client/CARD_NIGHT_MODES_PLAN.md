@@ -7,11 +7,9 @@
 > bases, and echoes it. **Shell wiring is implemented** (preference + Appearance
 > control + theme-switcher section + pass-through + style-aware pre-paint colours
 > + Playwright), including the `ankidroid-dark` UI option (client-side only).
-> An **Anjuman** style (card canvas = the app's dark `--background`) is selectable
-> now; it is pending the core/server carve-out
-> (`docs/client/CARVEOUT_ANJUMAN_CARD_STYLE.md`, gitignored) and renders the Anki
-> palette until that lands. Remaining follow-up: server-side syncing of the
-> preference. This is a
+> An **Anjuman** style (card canvas = the app's dark `--background`) is
+> implemented end-to-end (core/server `9b3bbbc`; shell selection). Remaining
+> follow-up: server-side syncing of the preference. This is a
 > reference design for the **card dark style** choice on top of the existing
 > Light/Dark/Automatic app theme. It touches `contracts`/`client/shared` (a
 > small frame-request field), `server` (the card document), and the React shell
@@ -152,7 +150,7 @@ Author `styling` is injected **first**, then the selected base, so
   body.ankidroid_dark_mode { background-color: #303030; }
   ```
 
-### `anjuman` (pending core/server — see the carve-out)
+### `anjuman` (implements the app-chrome palette)
 - Same class set as `anki` (`card card{N} nightMode night_mode`) so author
   `.nightMode` / `var(--canvas)` rules keep working; only the palette differs.
 - Uses the app chrome's dark tokens so the card blends with the top/bottom bars:
