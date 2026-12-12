@@ -1,7 +1,7 @@
 "use client"
 
 import { Sun, Moon, SunMoon } from "lucide-react";
-import { useTheme } from "../lib/theme-provider";
+import { useCardDarkStyle, useTheme, type CardDarkStyle } from "../lib/theme-provider";
 import { Button } from "./ui/button";
 import {
   DropdownMenu,
@@ -11,6 +11,7 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
 } from "./ui/dropdown-menu";
 
 const OPTIONS = [
@@ -19,8 +20,17 @@ const OPTIONS = [
   { value: "system", label: "Automatic", Icon: SunMoon },
 ] as const;
 
+// How dark-mode cards are rendered. Kept separate from the app chrome theme
+// (above), matching Anki/AnkiDroid where card night styling is its own choice.
+const CARD_STYLE_OPTIONS = [
+  { value: "anki", label: "Anki" },
+  { value: "ankidroid", label: "AnkiDroid" },
+  { value: "ankidroid-dark", label: "AnkiDroid dark" },
+] as const;
+
 export function ThemeSelector() {
   const { theme, setTheme } = useTheme();
+  const { cardDarkStyle, setCardDarkStyle } = useCardDarkStyle();
 
   const ValueIcon = OPTIONS.find((o) => o.value === theme)?.Icon ?? Sun;
 
@@ -33,7 +43,7 @@ export function ThemeSelector() {
           </Button>
         }
       />
-      <DropdownMenuContent align="start" className="w-40">
+      <DropdownMenuContent align="start" className="w-48">
         <DropdownMenuGroup>
           <DropdownMenuLabel>Theme</DropdownMenuLabel>
         </DropdownMenuGroup>
@@ -44,6 +54,20 @@ export function ThemeSelector() {
           {OPTIONS.map(({ value, label, Icon }) => (
             <DropdownMenuRadioItem key={value} value={value}>
               <Icon />
+              {label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Dark card style</DropdownMenuLabel>
+        </DropdownMenuGroup>
+        <DropdownMenuRadioGroup
+          value={cardDarkStyle}
+          onValueChange={(v) => setCardDarkStyle(v as CardDarkStyle)}
+        >
+          {CARD_STYLE_OPTIONS.map(({ value, label }) => (
+            <DropdownMenuRadioItem key={value} value={value}>
               {label}
             </DropdownMenuRadioItem>
           ))}

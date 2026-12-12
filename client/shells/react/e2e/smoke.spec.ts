@@ -316,6 +316,15 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await expect(cardFrame).toHaveCSS("background-color", "rgb(0, 0, 0)")
   await shot(page, "student-study-ankidroid")
 
+  // AnkiDroid "Dark" variant is selectable from the theme switcher and swaps the
+  // canvas to #303030 (adds `ankidroid_dark_mode`).
+  await page.getByRole("button", { name: "Theme", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "AnkiDroid dark" }).click()
+  await expect(cardFrame).toHaveAttribute("srcdoc", /ankidroid_dark_mode/)
+  await expect(cardFrame).toHaveAttribute("srcdoc", /background-color:\s*#303030/)
+  await expect(cardFrame).toHaveCSS("background-color", "rgb(48, 48, 48)")
+  await shot(page, "student-study-ankidroid-dark")
+
   // The Dashboard nav item is gated on can_view_dashboard (teacher/admin only).
   const target = page.getByRole("button", { name: "Dashboard", exact: true })
   if ((await target.count()) === 0 || !(await target.first().isVisible())) {

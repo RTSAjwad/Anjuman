@@ -177,14 +177,18 @@ export function SettingsDialog({ open, onOpenChange, preferences, error, update 
             </div>
             <Label className="text-xs text-muted-foreground">Card dark style</Label>
             <div className="flex gap-1">
-              {(["anki", "ankidroid"] as const).map((s) => (
+              {([
+                { value: "anki", label: "Anki" },
+                { value: "ankidroid", label: "AnkiDroid" },
+                { value: "ankidroid-dark", label: "AnkiDroid dark" },
+              ] as const).map(({ value, label }) => (
                 <Button
-                  key={s}
-                  variant={cardDarkStyle === s ? "default" : "outline"}
+                  key={value}
+                  variant={cardDarkStyle === value ? "default" : "outline"}
                   size="sm"
-                  onClick={() => setCardDarkStyle(s)}
+                  onClick={() => setCardDarkStyle(value)}
                 >
-                  {s === "anki" ? "Anki" : "AnkiDroid"}
+                  {label}
                 </Button>
               ))}
             </div>

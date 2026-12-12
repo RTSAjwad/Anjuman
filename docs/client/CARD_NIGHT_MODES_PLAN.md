@@ -5,8 +5,9 @@
 > normalizes it (`anki` default / `ankidroid` / `ankidroid-dark`), renders the
 > exact Anki (`#2c2c2c`/`#fcfcfc`) and AnkiDroid (`#000`/`#fff`, `#303030` dark)
 > bases, and echoes it. **Shell wiring is implemented** (preference + Appearance
-> control + pass-through + style-aware pre-paint colours + Playwright). Remaining
-> follow-ups: the optional `ankidroid-dark` UI and server-side syncing. This is a
+> control + theme-switcher section + pass-through + style-aware pre-paint colours
+> + Playwright), including the `ankidroid-dark` UI option (client-side only).
+> Remaining follow-up: server-side syncing of the preference. This is a
 > reference design for the **card dark style** choice on top of the existing
 > Light/Dark/Automatic app theme. It touches `contracts`/`client/shared` (a
 > small frame-request field), `server` (the card document), and the React shell
@@ -107,7 +108,7 @@ The card HTML is server-owned, so the style must travel with the frame request.
 
 | Layer | Change |
 |---|---|
-| Shell | `CardDarkStyle = "anki" \| "ankidroid"` (optionally `"ankidroid-dark"`). Stored in `localStorage` (`anjuman-card-dark-style`). Passed into the frame request; used for the iframe/placeholder pre-paint colour. |
+| Shell | `CardDarkStyle = "anki" \| "ankidroid" \| "ankidroid-dark"`. Stored in `localStorage` (`anjuman-card-dark-style`). Exposed in the theme switcher and Settings → Appearance. Passed into the frame request; used for the iframe/placeholder pre-paint colour. |
 | Core (`client/shared`) | Extend `Event::StudyFrameRequested` with `card_dark_style`; include it in `Model.pending_frame` and the `frameMatches` staleness check; add `&card_dark_style=…` to the URL; echo it on `CardFrame`/`StudyFrameView`. **This is the carve-out.** |
 | Server | `CardFrameQuery` gains `card_dark_style: Option<String>` (unknown → `anki`); `SandboxOptions` gains the style; `build_card_document` selects the class set and base CSS; `CardFrame` echoes the style. |
 
@@ -156,8 +157,9 @@ The content root stays `<div id="qa">` (already matches Anki/AnkiDroid).
 - New `useCardDarkStyle()` hook (or extend the theme provider) reading/writing
   `localStorage`.
 - **Settings → Appearance**: a segmented control "Card dark style"
-  (Anki / AnkiDroid), shown when Dark/Automatic is active (or always, with the
-  control disabled in light).
+  (Anki / AnkiDroid / AnkiDroid dark), shown when Dark/Automatic is active (or
+  always, with the control disabled in light). Also exposed in the theme
+  switcher dropdown.
 - `study.tsx`:
   - `const cardStyle = isDark ? cardDarkStyle : "anki"`.
   - Include it in `requestKey` and `frameMatches`; pass to
@@ -190,7 +192,7 @@ The content root stays `<div id="qa">` (already matches Anki/AnkiDroid).
 ## 8. Open questions
 
 1. Expose one AnkiDroid style (black) or both black **and** `#303030` "Dark"?
-   *(Recommend both, default black.)*
+   *(Resolved: both are exposed — "AnkiDroid" is black, "AnkiDroid dark" is `#303030`; default Anki.)*
 2. Should the app chrome also shift to the selected palette, or stay on the
    Anjuman theme? *(Recommend card-only; AnkiDroid's chrome is Android Material
    and not reproducible/needed.)*

@@ -610,10 +610,12 @@ export function StudyControls({
 
 // Pre-paint host background behind the iframe, matching the selected card's
 // canvas so there's no flash before the core-provided document paints.
-// (Anki: #2c2c2c; AnkiDroid: #000.)
+// (Anki: #2c2c2c; AnkiDroid: #000; AnkiDroid Dark: #303030.)
 function canvasColor(isDark: boolean, style: CardDarkStyle): string {
   if (!isDark) return "#ffffff";
-  return style === "ankidroid" ? "#000000" : "#2c2c2c";
+  if (style === "ankidroid") return "#000000";
+  if (style === "ankidroid-dark") return "#303030";
+  return "#2c2c2c";
 }
 
 // Anki interval-unit notation: <1m → "Ns", minutes, hours, days, months, years.

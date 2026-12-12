@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 
 type Theme = "light" | "dark" | "system";
 
-export type CardDarkStyle = "anki" | "ankidroid";
+export type CardDarkStyle = "anki" | "ankidroid" | "ankidroid-dark";
 
 interface ThemeContextValue {
   theme: Theme;
@@ -41,7 +41,9 @@ function readStoredTheme(): Theme {
 
 function readStoredCardStyle(): CardDarkStyle {
   if (typeof window === "undefined") return "anki";
-  return window.localStorage.getItem(CARD_STYLE_KEY) === "ankidroid" ? "ankidroid" : "anki";
+  const stored = window.localStorage.getItem(CARD_STYLE_KEY);
+  if (stored === "ankidroid" || stored === "ankidroid-dark") return stored;
+  return "anki";
 }
 
 function applyThemeClass(resolved: "light" | "dark") {
