@@ -155,6 +155,7 @@ Sandbox → host:
 | `{type:"anki:rendered", height}` | Template scripts finished; host may size/append. |
 | `{type:"anki:resize", height}` | Content height changed. |
 | `{type:"anki:pycmd", cmd}` | A `pycmd` call (already allowlist-filtered host-side too). |
+| `{type:"anki:key", key, shiftKey, ctrlKey, altKey, metaKey, repeat}` | A reviewer key pressed while focus is in the frame (bubble phase). The shim skips editable targets, IME composition, and keys a template script already handled (`defaultPrevented`), then `preventDefault`s the frame default (Space scroll) unless Ctrl/Cmd/Alt is held. The host applies its Anki keymap. |
 | `{type:"anki:error", message}` | A caught template-script error (logged, shown as a muted notice). |
 
 Host → sandbox:

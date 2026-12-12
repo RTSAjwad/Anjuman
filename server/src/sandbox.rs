@@ -165,6 +165,37 @@ pub fn shim_js() -> &'static str {
     } catch (err) {}
   });
 
+  // Frame -> host reviewer keys. The host owns the Anki keymap; forwarding keeps
+  // shortcuts working after focus moves into the card (clicking a link, the
+  // inline replay button, or the card body). Typing (editable targets, IME
+  // composition) and keys a template script already handled are left alone.
+  function isEditableTarget(el) {
+    try {
+      if (!el) { return false; }
+      var tag = (el.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") { return true; }
+      return el.isContentEditable === true;
+    } catch (e) { return false; }
+  }
+  document.addEventListener("keydown", function (e) {
+    try {
+      if (e.isComposing) { return; }
+      if (isEditableTarget(e.target)) { return; }
+      if (e.defaultPrevented) { return; }
+      send("anki:key", {
+        key: e.key,
+        shiftKey: e.shiftKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        metaKey: e.metaKey,
+        repeat: e.repeat
+      });
+      // Stop the frame's default (e.g. Space scrolling) for keys the host may
+      // act on. Leave Ctrl/Cmd/Alt combos native (copy/paste, devtools).
+      if (!(e.ctrlKey || e.metaKey || e.altKey)) { e.preventDefault(); }
+    } catch (err) {}
+  });
+
   window.anki = {
     qFade: function (el) {
       try {
@@ -558,5 +589,24 @@ mod tests {
         assert!(shim.contains("e.source !== window.parent"), "only from the host");
         // And it still resolves pycmd("play:…") internally.
         assert!(shim.contains("play:"));
+    }
+
+    #[test]
+    fn shim_forwards_reviewer_keys_to_the_host() {
+        let shim = shim_js();
+        // A bubble-phase keydown listener forwards keys over the bridge.
+        assert!(shim.contains("document.addEventListener(\"keydown\""), "keydown listener");
+        assert!(shim.contains("anki:key"), "posts anki:key");
+        assert!(shim.contains("shiftKey") && shim.contains("repeat"), "carries modifiers");
+        // It skips typing (editable targets + IME) and already-handled keys.
+        assert!(shim.contains("isComposing"), "skips IME composition");
+        assert!(
+            shim.contains("INPUT") && shim.contains("TEXTAREA") && shim.contains("SELECT"),
+            "skips editable form targets"
+        );
+        assert!(shim.contains("isContentEditable"), "skips contenteditable");
+        assert!(shim.contains("defaultPrevented"), "honours template-handled keys");
+        // And it stops the frame's default (e.g. Space scrolling).
+        assert!(shim.contains("preventDefault"), "stops Space scroll");
     }
 }
