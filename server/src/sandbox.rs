@@ -231,7 +231,27 @@ pub fn shim_js() -> &'static str {
     // host, additionally includes the question sounds on the answer side.)
     try { if (window.__anjumanAutoPlay) { autoplaySide(); } } catch (e) {}
   });
-  window.addEventListener("load", function () { send("anki:rendered"); });
+  window.addEventListener("load", function () {
+    // `anki:rendered` is a true "painted" signal: wait for images to decode and
+    // fonts to settle, then for a paint (double rAF), before telling the host —
+    // so the shell reveals a fully-formed card instead of flickering as media
+    // decodes and text reflows on font swap. Every await swallows errors so a
+    // broken image/font can never hang the handshake.
+    var decodes = [];
+    try {
+      decodes = Array.prototype.slice.call(document.images || []).map(function (img) {
+        return (img.decode ? img.decode() : Promise.resolve()).then(function () {}, function () {});
+      });
+    } catch (e) {}
+    var fonts = (document.fonts && document.fonts.ready)
+      ? document.fonts.ready.then(function () {}, function () {})
+      : Promise.resolve();
+    Promise.all(decodes.concat([fonts])).then(function () {
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () { send("anki:rendered"); });
+      });
+    });
+  });
 })();"#
 }
 
@@ -475,6 +495,31 @@ mod tests {
         // Host handshake for the watchdog.
         assert!(shim.contains("anki:ready"));
         assert!(shim.contains("anki:rendered"));
+    }
+
+    /// `anki:rendered` is a true "painted" signal: the load handler waits for
+    /// images to decode, fonts to settle, and two animation frames before
+    /// signalling, so the shell reveals a fully-formed card with no flicker.
+    #[test]
+    fn shim_signals_rendered_after_decode_fonts_and_paint() {
+        let shim = shim_js();
+        // Decode every image (errors swallowed so a broken image can't hang it).
+        assert!(shim.contains("document.images"), "{shim}");
+        assert!(shim.contains(".decode()"), "{shim}");
+        // Wait for fonts to settle.
+        assert!(shim.contains("document.fonts.ready"), "{shim}");
+        // Both are awaited together…
+        assert!(shim.contains("Promise.all(decodes.concat([fonts]))"), "{shim}");
+        // …then a paint (double rAF) before the signal.
+        assert!(
+            shim.matches("requestAnimationFrame").count() >= 2,
+            "rendered must wait two animation frames: {shim}"
+        );
+        // The old immediate-on-load signal is gone.
+        assert!(
+            !shim.contains("addEventListener(\"load\", function () { send(\"anki:rendered\"); })"),
+            "rendered must not fire directly on load: {shim}"
+        );
     }
 
     #[test]
