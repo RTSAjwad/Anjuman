@@ -206,7 +206,11 @@ function StudyCard({
     studyFrame.card_id === card.card_id &&
     studyFrame.side === side &&
     studyFrame.night === isDark &&
-    studyFrame.card_dark_style === cardStyle;
+    // Until the core learns "anjuman" it normalizes it to "anki"; accept that
+    // echo so the card still renders (Anki palette) instead of stalling on the
+    // loader. Once core accepts "anjuman" the exact match takes over.
+    (studyFrame.card_dark_style === cardStyle ||
+      (cardStyle === "anjuman" && studyFrame.card_dark_style === "anki"));
   const frame = frameMatches ? studyFrame : null;
 
   // Keep the last successfully rendered frame mounted while the next side/card
@@ -610,9 +614,11 @@ export function StudyControls({
 
 // Pre-paint host background behind the iframe, matching the selected card's
 // canvas so there's no flash before the core-provided document paints.
-// (Anki: #2c2c2c; AnkiDroid: #000; AnkiDroid Dark: #303030.)
+// (Anjuman: app --background, oklch(0.145 0 0) ≈ #0a0a0a; Anki: #2c2c2c;
+// AnkiDroid: #000; AnkiDroid Dark: #303030.)
 function canvasColor(isDark: boolean, style: CardDarkStyle): string {
   if (!isDark) return "#ffffff";
+  if (style === "anjuman") return "oklch(0.145 0 0)";
   if (style === "ankidroid") return "#000000";
   if (style === "ankidroid-dark") return "#303030";
   return "#2c2c2c";

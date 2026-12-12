@@ -23,6 +23,7 @@ const OPTIONS = [
 // How dark-mode cards are rendered. Kept separate from the app chrome theme
 // (above), matching Anki/AnkiDroid where card night styling is its own choice.
 const CARD_STYLE_OPTIONS = [
+  { value: "anjuman", label: "Anjuman" },
   { value: "anki", label: "Anki" },
   { value: "ankidroid", label: "AnkiDroid" },
   { value: "ankidroid-dark", label: "AnkiDroid dark" },

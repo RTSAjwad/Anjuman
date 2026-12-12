@@ -325,6 +325,15 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await expect(cardFrame).toHaveCSS("background-color", "rgb(48, 48, 48)")
   await shot(page, "student-study-ankidroid-dark")
 
+  // Anjuman (blend with the app chrome): selecting it must keep a rendered card.
+  // Until the core learns "anjuman" the server echoes the Anki base, so assert
+  // only the nightMode class set (shared by Anki and Anjuman), never the exact
+  // canvas.
+  await page.getByRole("button", { name: "Theme", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "Anjuman", exact: true }).click()
+  await expect(cardFrame).toHaveAttribute("srcdoc", /body\.nightMode/)
+  await shot(page, "student-study-anjuman")
+
   // The Dashboard nav item is gated on can_view_dashboard (teacher/admin only).
   const target = page.getByRole("button", { name: "Dashboard", exact: true })
   if ((await target.count()) === 0 || !(await target.first().isVisible())) {

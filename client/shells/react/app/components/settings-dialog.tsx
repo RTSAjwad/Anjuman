@@ -178,6 +178,7 @@ export function SettingsDialog({ open, onOpenChange, preferences, error, update 
             <Label className="text-xs text-muted-foreground">Card dark style</Label>
             <div className="flex gap-1">
               {([
+                { value: "anjuman", label: "Anjuman" },
                 { value: "anki", label: "Anki" },
                 { value: "ankidroid", label: "AnkiDroid" },
                 { value: "ankidroid-dark", label: "AnkiDroid dark" },

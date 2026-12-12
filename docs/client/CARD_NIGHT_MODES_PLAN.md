@@ -7,7 +7,11 @@
 > bases, and echoes it. **Shell wiring is implemented** (preference + Appearance
 > control + theme-switcher section + pass-through + style-aware pre-paint colours
 > + Playwright), including the `ankidroid-dark` UI option (client-side only).
-> Remaining follow-up: server-side syncing of the preference. This is a
+> An **Anjuman** style (card canvas = the app's dark `--background`) is selectable
+> now; it is pending the core/server carve-out
+> (`docs/client/CARVEOUT_ANJUMAN_CARD_STYLE.md`, gitignored) and renders the Anki
+> palette until that lands. Remaining follow-up: server-side syncing of the
+> preference. This is a
 > reference design for the **card dark style** choice on top of the existing
 > Light/Dark/Automatic app theme. It touches `contracts`/`client/shared` (a
 > small frame-request field), `server` (the card document), and the React shell
@@ -108,7 +112,7 @@ The card HTML is server-owned, so the style must travel with the frame request.
 
 | Layer | Change |
 |---|---|
-| Shell | `CardDarkStyle = "anki" \| "ankidroid" \| "ankidroid-dark"`. Stored in `localStorage` (`anjuman-card-dark-style`). Exposed in the theme switcher and Settings → Appearance. Passed into the frame request; used for the iframe/placeholder pre-paint colour. |
+| Shell | `CardDarkStyle = "anjuman" \| "anki" \| "ankidroid" \| "ankidroid-dark"`. Stored in `localStorage` (`anjuman-card-dark-style`). Exposed in the theme switcher and Settings → Appearance. Passed into the frame request; used for the iframe/placeholder pre-paint colour. |
 | Core (`client/shared`) | Extend `Event::StudyFrameRequested` with `card_dark_style`; include it in `Model.pending_frame` and the `frameMatches` staleness check; add `&card_dark_style=…` to the URL; echo it on `CardFrame`/`StudyFrameView`. **This is the carve-out.** |
 | Server | `CardFrameQuery` gains `card_dark_style: Option<String>` (unknown → `anki`); `SandboxOptions` gains the style; `build_card_document` selects the class set and base CSS; `CardFrame` echoes the style. |
 
@@ -147,6 +151,19 @@ Author `styling` is injected **first**, then the selected base, so
   ```css
   body.ankidroid_dark_mode { background-color: #303030; }
   ```
+
+### `anjuman` (pending core/server — see the carve-out)
+- Same class set as `anki` (`card card{N} nightMode night_mode`) so author
+  `.nightMode` / `var(--canvas)` rules keep working; only the palette differs.
+- Uses the app chrome's dark tokens so the card blends with the top/bottom bars:
+  ```css
+  :root { --canvas: oklch(0.145 0 0); --fg: oklch(0.985 0 0); }
+  body.nightMode { background-color: var(--canvas); color: var(--fg); }
+  .nightMode .latex { filter: invert(100%); }
+  .nightMode img.drawing { filter: invert(1) hue-rotate(180deg); }
+  ```
+  (`oklch(0.145 0 0)` ≈ `#0a0a0a`, `oklch(0.985 0 0)` ≈ `#fafafa`, matching
+  `app.css` `.dark`; the shell pre-paints the same `oklch` value.)
 
 The content root stays `<div id="qa">` (already matches Anki/AnkiDroid).
 
