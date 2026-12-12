@@ -681,6 +681,84 @@ test("card templates match Anki's DOM classes in dark mode", async ({ request })
   }
 })
 
+test("audio replay button: deck Styling overrides Anki's base", async ({ request }) => {
+  // No `POST /media`, and audio only arrives via `.apkg` import, so a real
+  // `[sound:]` button can't be rendered CI-safely. Lock the observable theming
+  // contract instead: Anki's reviewer.scss base is injected, and a deck's own
+  // `.replay-button svg path { … }` rule lands after it (so it wins at equal
+  // specificity), exactly like Anki.
+  const suffix = Date.now().toString(36)
+  const token = await apiLogin(request, "teacher@school1.com", "teach123")
+  const auth = { Authorization: `Bearer ${token}` }
+  const noteTypeId = 2
+
+  // Capture the shared note type's styling so we can restore it afterwards.
+  const beforeRes = await request.get(`${API}/note-types/${noteTypeId}`, { headers: auth })
+  expect(beforeRes.ok(), "read note type").toBeTruthy()
+  const before = (await beforeRes.json()) as { styling: string }
+
+  let deckId: number | null = null
+  try {
+    const authorRule = ".replay-button svg path { fill: red; }"
+    const patchRes = await request.patch(`${API}/note-types/${noteTypeId}`, {
+      headers: auth,
+      data: { styling: `${before.styling}\n${authorRule}` },
+    })
+    expect(patchRes.ok(), "patch note type styling").toBeTruthy()
+
+    const deckRes = await request.post(`${API}/decks`, {
+      headers: auth,
+      data: { title: `Audio css ${suffix}`, description: null, parent_id: null },
+    })
+    expect(deckRes.ok(), "create deck").toBeTruthy()
+    deckId = ((await deckRes.json()) as { id: number }).id
+
+    const noteRes = await request.post(`${API}/notes`, {
+      headers: auth,
+      data: {
+        note_type_id: noteTypeId,
+        deck_id: deckId,
+        fields: { Front: `Audio css ${suffix}`, Back: "answer" },
+        tags: [],
+      },
+    })
+    expect(noteRes.ok(), "create note").toBeTruthy()
+    const note = (await noteRes.json()) as { cards: Array<{ id: number }> }
+    expect(note.cards.length, "note type generates cards").toBeGreaterThan(0)
+
+    const frameRes = await request.get(
+      `${API}/cards/${note.cards[0].id}/frame?side=front&night=false`,
+      { headers: auth },
+    )
+    expect(frameRes.ok(), "render frame").toBeTruthy()
+    const { srcdoc } = (await frameRes.json()) as { srcdoc: string }
+
+    // Anki's reviewer.scss base (the real theming hooks) is present.
+    expect(srcdoc, "Anki audio circle base injected").toContain(
+      ".replay-button svg circle { fill: #fff; stroke: #414141; }",
+    )
+    expect(srcdoc, "Anki audio path base injected").toContain(
+      ".replay-button svg path { fill: #414141; }",
+    )
+    // The deck's rule comes *after* the base, so it overrides at equal
+    // specificity — matching Anki (reviewer.css precedes the card's <style>).
+    const baseIdx = srcdoc.indexOf(".replay-button svg path { fill: #414141; }")
+    const authorIdx = srcdoc.indexOf(authorRule)
+    expect(baseIdx, "base rule present").toBeGreaterThanOrEqual(0)
+    expect(authorIdx, "author rule present").toBeGreaterThan(baseIdx)
+  } finally {
+    if (deckId !== null) {
+      await request
+        .delete(`${API}/decks/${deckId}?cascade=true`, { headers: auth })
+        .catch(() => {})
+    }
+    // Restore the shared note type's styling.
+    await request
+      .patch(`${API}/note-types/${noteTypeId}`, { headers: auth, data: { styling: before.styling } })
+      .catch(() => {})
+  }
+})
+
 test("preferences dialog populates from the server and saves", async ({ page }, info) => {
   const errs = track(page)
   await loginAs(page, "Teacher")
