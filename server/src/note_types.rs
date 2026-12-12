@@ -635,7 +635,7 @@ fn rewrite_media(
 }
 
 /// Render one `[sound:name]` as an Anki-style replay control: a `.replay-button`
-/// with an inline speaker icon whose click calls `pycmd("play:<name>")`. The
+/// with an inline play icon whose click calls `pycmd("play:<name>")`. The
 /// sandbox shim resolves that to the signed media URL.
 ///
 /// The name lives only in an HTML-escaped `data-pcmd` attribute (never
@@ -644,14 +644,13 @@ fn rewrite_media(
 fn replay_button(name: &str) -> String {
     let cmd = html_escape(&format!("play:{name}"));
     format!(
-        "<a class=\"replay-button\" href=\"#\" role=\"button\" aria-label=\"Play audio\" \
-         title=\"Play audio\" data-pcmd=\"{cmd}\" \
+        "<a class=\"replay-button soundLink\" href=\"#\" role=\"button\" \
+         draggable=\"false\" aria-label=\"Play audio\" title=\"Play audio\" \
+         data-pcmd=\"{cmd}\" \
          onclick=\"if(window.pycmd){{pycmd(this.getAttribute('data-pcmd'));}}return false;\">\
-         <svg viewBox=\"0 0 32 32\" aria-hidden=\"true\" focusable=\"false\">\
-         <circle cx=\"16\" cy=\"16\" r=\"15\"/>\
-         <path d=\"M10 13h4l5-4v14l-5-4h-4z\"/>\
-         <path d=\"M21.4 12.3a5.2 5.2 0 0 1 0 7.4l-1.2-.9a3.7 3.7 0 0 0 0-5.6z\"/>\
-         <path d=\"M23.6 9.9a8.6 8.6 0 0 1 0 12.2l-1.2-.9a7 7 0 0 0 0-10.4z\"/>\
+         <svg class=\"playImage\" viewBox=\"0 0 64 64\">\
+         <circle cx=\"32\" cy=\"32\" r=\"29\"/>\
+         <path d=\"M56.502,32.301l-37.502,20.101l0.329,-40.804l37.173,20.703Z\"/>\
          </svg></a>"
     )
 }
@@ -1029,17 +1028,18 @@ mod tests {
         assert!(out.contains("<img src=\"/media/1\">"), "{out}");
         // …and the sound is a replay control wired to `play:a.mp3`, not a bare
         // attribute-less <audio> (which renders nothing and never plays).
-        assert!(out.contains("class=\"replay-button\""), "{out}");
+        assert!(out.contains("class=\"replay-button soundLink\""), "{out}");
         assert!(out.contains("data-pcmd=\"play:a.mp3\""), "{out}");
         assert!(out.contains("pycmd"), "the control must call pycmd: {out}");
         assert!(!out.contains("<audio"), "no bare <audio> element: {out}");
         assert!(!out.contains("[sound:"), "no literal sound tag: {out}");
     }
 
-    /// The `[sound:]` replay control matches Anki's DOM: an anchor with the
-    /// `.replay-button` class wrapping an inline `<svg>` (32-unit) with a
-    /// `<circle>` and `<path>`s, and no per-element classes — the CSS hooks are
-    /// `svg circle` / `svg path`.
+    /// The `[sound:]` replay control matches Anki's DOM exactly: an anchor with
+    /// the `.replay-button soundLink` classes wrapping Anki's `playImage` svg
+    /// (64-unit disc + a single play-triangle path). The CSS hooks are
+    /// `svg circle` / `svg path`; there are no per-element classes and no wave
+    /// paths (Anki draws a play triangle, not a speaker).
     #[test]
     fn replay_control_matches_anki_dom() {
         let f = fields_of(&[("Front", "[sound:a.mp3]")]);
@@ -1050,10 +1050,19 @@ mod tests {
             ..RenderContext::default()
         };
         let out = render_side("{{Front}}", &f, &ctx, Side::Front, None);
-        assert!(out.contains("<a class=\"replay-button\""), "{out}");
-        assert!(out.contains("<svg viewBox=\"0 0 32 32\""), "{out}");
-        assert!(out.contains("<circle cx=\"16\" cy=\"16\" r=\"15\"/>"), "{out}");
-        assert!(out.contains("<path"), "{out}");
+        assert!(out.contains("<a class=\"replay-button soundLink\""), "{out}");
+        assert!(out.contains("draggable=\"false\""), "{out}");
+        assert!(out.contains("<svg class=\"playImage\" viewBox=\"0 0 64 64\">"), "{out}");
+        assert!(out.contains("<circle cx=\"32\" cy=\"32\" r=\"29\"/>"), "{out}");
+        // Anki's exact play-triangle glyph.
+        assert!(
+            out.contains(
+                "<path d=\"M56.502,32.301l-37.502,20.101l0.329,-40.804l37.173,20.703Z\"/>"
+            ),
+            "{out}"
+        );
+        // Exactly one path: no speaker-body/wave paths.
+        assert_eq!(out.matches("<path").count(), 1, "only the triangle path: {out}");
         // No per-element classes (Anki themes via `svg circle` / `svg path`).
         assert!(!out.contains("replay-button-bg"), "{out}");
         assert!(!out.contains("replay-button-fg"), "{out}");

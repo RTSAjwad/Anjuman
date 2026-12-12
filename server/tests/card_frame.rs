@@ -151,7 +151,7 @@ async fn sound_tag_renders_a_replay_control() {
 
     // The sound is an Anki-style replay control wired to `play:clip.mp3`…
     assert!(
-        frame.srcdoc.contains("class=\"replay-button\""),
+        frame.srcdoc.contains("class=\"replay-button soundLink\""),
         "replay control rendered: {}",
         frame.srcdoc
     );
