@@ -143,7 +143,8 @@ pub fn shim_js() -> &'static str {
     } catch (e) {}
     return out;
   }
-  function replaySide() { playQueue(sideSounds()); }
+  function replaySide() { playQueue(window.__anjumanReplay || sideSounds()); }
+  function autoplaySide() { playQueue(sideSounds()); }
 
   window.pycmd = function (cmd) {
     cmd = String(cmd);
@@ -226,8 +227,9 @@ pub fn shim_js() -> &'static str {
   document.addEventListener("DOMContentLoaded", function () {
     send("anki:ready");
     try { send("anki:resize", { height: document.documentElement.scrollHeight }); } catch (e) {}
-    // Autoplay the side's sounds unless the deck opted out.
-    try { if (window.__anjumanAutoPlay) { replaySide(); } } catch (e) {}
+    // Autoplay the side's own sounds unless the deck opted out. (Replay, via the
+    // host, additionally includes the question sounds on the answer side.)
+    try { if (window.__anjumanAutoPlay) { autoplaySide(); } } catch (e) {}
   });
   window.addEventListener("load", function () { send("anki:rendered"); });
 })();"#
@@ -250,6 +252,11 @@ pub struct SandboxOptions {
     /// The 0-based ordinal of the card's template. Used to put Anki's
     /// `card card{N}` (1-based) classes on `<body>`.
     pub card_ord: i64,
+    /// Sound names the replay action should play, in order. On the answer side
+    /// this is the question (front) sounds followed by the answer (back) sounds
+    /// (Anki's `replay_audio`), unless the deck sets
+    /// `skip_question_when_replaying_answer`. Injected as `window.__anjumanReplay`.
+    pub replay_sounds: Vec<String>,
 }
 
 /// Assemble a self-contained sandboxed card document for one rendered side.
@@ -308,6 +315,11 @@ pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOpt
         .unwrap_or_else(|_| "{}".to_string())
         .replace('<', "\\u003c");
     let autoplay = if opts.autoplay_audio { "true" } else { "false" };
+    // The replay queue is data; escape `<` so a crafted name cannot break out of
+    // the inline `<script>`.
+    let replay_json = serde_json::to_string(&opts.replay_sounds)
+        .unwrap_or_else(|_| "[]".to_string())
+        .replace('<', "\\u003c");
     format!(
         "<!doctype html>\n\
 <html>\n\
@@ -318,7 +330,7 @@ pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOpt
 <style>\n{styling}\n{night_base}\n{AUDIO_BASE}\n{audio_night}\nhtml,body{{margin:0;padding:0;}}\nimg{{max-width:100%;}}\n</style>\n\
 </head>\n\
 <body class=\"{body_class}\">\n\
-<script>window.__anjumanMedia = {media_json}; window.__anjumanAutoPlay = {autoplay};</script>\n\
+<script>window.__anjumanMedia = {media_json}; window.__anjumanAutoPlay = {autoplay}; window.__anjumanReplay = {replay_json};</script>\n\
 <script>{shim}</script>\n\
 <div id=\"qa\">{rendered_side}</div>\n\
 </body>\n\
@@ -401,6 +413,7 @@ mod tests {
                 media: Default::default(),
                 autoplay_audio: false,
                 card_ord: 1,
+                replay_sounds: Default::default(),
             },
         );
         assert!(doc.starts_with("<!doctype html>"));
@@ -442,6 +455,7 @@ mod tests {
                 media,
                 autoplay_audio: true,
                 card_ord: 0,
+                replay_sounds: Default::default(),
             },
         );
         // The map is injected before the shim, and the shim resolves play:.
@@ -467,6 +481,7 @@ mod tests {
                 media,
                 autoplay_audio: false,
                 card_ord: 0,
+                replay_sounds: Default::default(),
             },
         );
         // The literal `</script>` from the key must not appear (escaped as \u003c).
@@ -485,6 +500,7 @@ mod tests {
                 media: Default::default(),
                 autoplay_audio: false,
                 card_ord: 0,
+                replay_sounds: Default::default(),
             },
         );
         assert!(night.contains("body.nightMode"), "night base present");
@@ -587,8 +603,27 @@ mod tests {
         // …when the host posts `{type:`anki:replay`}` (from the parent only).
         assert!(shim.contains("anki:replay"), "handles the replay message");
         assert!(shim.contains("e.source !== window.parent"), "only from the host");
+        // Autoplay uses the side's own controls; replay prefers the host-provided
+        // queue (question ++ answer on the back).
+        assert!(shim.contains("autoplaySide"), "autoplay helper");
+        assert!(shim.contains("__anjumanReplay"), "uses the injected replay queue");
         // And it still resolves pycmd("play:…") internally.
         assert!(shim.contains("play:"));
+    }
+
+    #[test]
+    fn document_injects_replay_queue() {
+        let doc = build_card_document(
+            "x",
+            "",
+            &SandboxOptions {
+                replay_sounds: vec!["front.mp3".to_string(), "back.mp3".to_string()],
+                ..SandboxOptions::default()
+            },
+        );
+        assert!(doc.contains("window.__anjumanReplay"), "replay queue injected: {doc}");
+        assert!(doc.contains("\"front.mp3\""), "front sound listed: {doc}");
+        assert!(doc.contains("\"back.mp3\""), "back sound listed: {doc}");
     }
 
     #[test]

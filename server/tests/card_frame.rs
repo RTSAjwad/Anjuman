@@ -321,3 +321,125 @@ async fn card_frame_requires_study_access() {
         "expected 4xx for a non-studyable deck, got {status}"
     );
 }
+
+/// Seed a card whose back template references only `{{Back}}` (so the front
+/// sound isn't re-rendered into the back side's own sounds), with the given
+/// fields and media rows. Returns `(card_id, deck_id)`.
+async fn seed_audio_card(
+    app: &common::TestApp,
+    student_id: i64,
+    front: &str,
+    back: &str,
+    sounds: &[&str],
+) -> (i64, i64) {
+    let card_id = common::seed_studiable_card(app, student_id, "review", 0, 5, 0).await;
+    let (note_id, deck_id, template_id): (i64, i64, i64) = sqlx::query_as(
+        "SELECT note_id, deck_id, template_id FROM cards WHERE id = $1",
+    )
+    .bind(card_id)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE note_type_templates SET back_pattern = '{{Back}}' WHERE id = $1")
+        .bind(template_id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+
+    for name in sounds {
+        sqlx::query(
+            "INSERT INTO media (school_id, original_name, mime, size, sha256, storage_path) \
+             VALUES (1, $1, 'audio/mpeg', 3, 'abc', '1/abc') \
+             ON CONFLICT (school_id, original_name) DO NOTHING",
+        )
+        .bind(name)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    }
+
+    sqlx::query("UPDATE notes SET fields_json = $1 WHERE id = $2")
+        .bind(sqlx::types::Json(
+            serde_json::json!({ "Front": front, "Back": back }),
+        ))
+        .bind(note_id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+
+    (card_id, deck_id)
+}
+
+#[tokio::test]
+async fn back_replay_includes_question_audio_when_only_front_has_sound() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (student_id, token) = common::create_user(&app, common::UserRole::Student).await;
+    let (card_id, deck_id) =
+        seed_audio_card(&app, student_id, "[sound:q.mp3] Q", "A", &["q.mp3"]).await;
+
+    // Front replays its own sound.
+    let (status, frame) = get_frame(&app, card_id, "side=front", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        frame.unwrap().srcdoc.contains("window.__anjumanReplay = [\"q.mp3\"]"),
+        "front replay queue = front sound"
+    );
+
+    // The answer has no own sound, but replay includes the question audio.
+    let (status, frame) = get_frame(&app, card_id, "side=back", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        frame.unwrap().srcdoc.contains("window.__anjumanReplay = [\"q.mp3\"]"),
+        "back replay queue includes the front sound"
+    );
+
+    // `skip_question_when_replaying_answer` → the back replays only its own (none).
+    let preset_id: i64 = sqlx::query_scalar(
+        "INSERT INTO deck_options (school_id, name, skip_question_when_replaying_answer) \
+         VALUES (1, $1, TRUE) RETURNING id",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE decks SET options_id = $1 WHERE id = $2")
+        .bind(preset_id)
+        .bind(deck_id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+
+    let (status, frame) = get_frame(&app, card_id, "side=back", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        frame.unwrap().srcdoc.contains("window.__anjumanReplay = []"),
+        "skip_question_when_replaying_answer drops the question audio"
+    );
+}
+
+#[tokio::test]
+async fn back_replay_concatenates_question_then_answer_audio() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (student_id, token) = common::create_user(&app, common::UserRole::Student).await;
+    let (card_id, _deck) = seed_audio_card(
+        &app,
+        student_id,
+        "[sound:q.mp3] Q",
+        "[sound:a.mp3] A",
+        &["q.mp3", "a.mp3"],
+    )
+    .await;
+
+    let (status, frame) = get_frame(&app, card_id, "side=back", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        frame
+            .unwrap()
+            .srcdoc
+            .contains("window.__anjumanReplay = [\"q.mp3\",\"a.mp3\"]"),
+        "back replay = question then answer audio"
+    );
+}

@@ -164,7 +164,7 @@ Host → sandbox:
 |---|---|
 | `{type:"anki:init", payload}` | Media URL map + flags (e.g. night mode). |
 | `{type:"anki:show-answer"}` | Render the back side (or front→back transition). |
-| `{type:"anki:replay"}` | Replay the current side's audio (`[sound:]`) in document order. The shim ignores messages whose `source` is not `window.parent`, and is a no-op when the side has no audio. |
+| `{type:"anki:replay"}` | Replay the media names queued in `window.__anjumanReplay` (injected by the server). On the answer side this is the question (front) sounds followed by the answer (back) sounds, unless the deck skips the question; the front replays its own sounds. Falls back to the side's own `[sound:]` controls. The shim ignores messages whose `source` is not `window.parent`, and is a no-op when the queue is empty. |
 
 The host never forwards raw objects; only JSON-serialisable primitives cross.
 

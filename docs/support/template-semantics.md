@@ -170,9 +170,14 @@ Anki stores media references **inline in field HTML**, not as a separate index:
   the signed URL internally. (A bare `<audio>` with no `controls` renders nothing
   and never plays, so it is not used.)
 - One side's sounds **autoplay in document order** on load (front on card load,
-  back on reveal) unless the deck sets `dont_play_audio_automatically`. The host
-  can replay the current side via the `{type:"anki:replay"}` message (see the
-  sandbox spec §6).
+  back on reveal) unless the deck sets `dont_play_audio_automatically`. Autoplay
+  uses only that side's own controls.
+- **Replay** (host `{type:"anki:replay"}` — the R key / “Replay audio”) matches
+  Anki's `replay_audio`: on the **front** it replays the front's sounds; on the
+  **back** it replays the question (front) sounds followed by the answer (back)
+  sounds — unless the deck sets `skip_question_when_replaying_answer`, in which
+  case it replays only the answer sounds. (Question/Autoplay are distinct: the
+  answer does **not** autoplay the question audio.)
 - **Unresolved** references degrade gracefully: an unresolved `[sound:…]` is
   dropped (no broken element, no literal tag), and an unresolved `src=` is left
   as-is (and reported).

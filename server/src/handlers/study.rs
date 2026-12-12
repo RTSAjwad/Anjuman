@@ -1453,7 +1453,10 @@ async fn render_card_side(
     card_id: i64,
     back: bool,
     media_origin: &str,
-) -> Result<(String, i64, String, std::collections::HashMap<String, String>), (StatusCode, &'static str)> {
+) -> Result<
+    (String, i64, String, std::collections::HashMap<String, String>, Vec<String>, Vec<String>),
+    (StatusCode, &'static str),
+> {
     use serde_json::Value;
 
     let row: Option<(i64, i64, i64, i64)> = sqlx::query_as(
@@ -1546,11 +1549,11 @@ async fn render_card_side(
         media: Some(&media),
     };
 
-    let (side, card_ord) =
+    let (side, card_ord, front_sounds, back_sounds) =
         note_types::render_frame_side(&nt.templates, template_id, &fields, &ctx, back)
             .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "Card render failed"))?;
 
-    Ok((side, card_ord, nt.styling, media))
+    Ok((side, card_ord, nt.styling, media, front_sounds, back_sounds))
 }
 
 /// `GET /cards/:id/frame?side=front|back&night=true|false` — a self-contained,
@@ -1576,7 +1579,7 @@ pub async fn card_frame(
     let back = matches!(query.side.as_deref(), Some("back"));
     let side = if back { "back" } else { "front" };
     let night = query.night.unwrap_or(false);
-    let (rendered, card_ord, styling, media) = render_card_side(
+    let (rendered, card_ord, styling, media, front_sounds, back_sounds) = render_card_side(
         &state.db,
         claims.school_id,
         claims.sub,
@@ -1586,12 +1589,31 @@ pub async fn card_frame(
     )
     .await?;
 
-    // Autoplay the side's sounds unless the card's deck opts out
-    // (`dont_play_audio_automatically`); fall back to autoplay on lookup error.
-    let autoplay_audio = crate::deck_options::options_for_deck(&state.db, deck_id)
-        .await
-        .map(|o| !o.dont_play_audio_automatically)
-        .unwrap_or(true);
+    // Read the effective options once: `dont_play_audio_automatically` gates
+    // autoplay, and `skip_question_when_replaying_answer` shapes the replay
+    // queue on the answer side.
+    let (autoplay_audio, skip_question) =
+        match crate::deck_options::options_for_deck(&state.db, deck_id).await {
+            Ok(o) => (
+                !o.dont_play_audio_automatically,
+                o.skip_question_when_replaying_answer,
+            ),
+            // Fall back to Anki defaults (autoplay on, replay question too).
+            Err(_) => (true, false),
+        };
+
+    // Anki replay: the front replays its own sounds; the answer replays the
+    // question (front) sounds, then the answer (back) sounds — unless
+    // `skip_question_when_replaying_answer` is set (answer sounds only).
+    let replay_sounds = if !back {
+        front_sounds
+    } else if skip_question {
+        back_sounds
+    } else {
+        let mut queue = front_sounds;
+        queue.extend(back_sounds);
+        queue
+    };
 
     let opts = crate::sandbox::SandboxOptions {
         media_origin,
@@ -1599,6 +1621,7 @@ pub async fn card_frame(
         media,
         autoplay_audio,
         card_ord,
+        replay_sounds,
     };
 
     Ok(Json(CardFrame {

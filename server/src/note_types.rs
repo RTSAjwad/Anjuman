@@ -299,24 +299,39 @@ pub async fn resolve_media_for_fields_with_origin(
 }
 
 /// Render one template's front and back (unwrapped), sharing the front render so
-/// the back can expand `{{FrontSide}}`.
-fn render_sides(template: &Template, fields: &NoteFields, ctx: &RenderContext) -> (String, String) {
-    let front = render_side(&template.front_pattern, fields, ctx, Side::Front, None);
-    let back = render_side(
+/// the back can expand `{{FrontSide}}`. Also returns each side's resolved
+/// `[sound:]` media names (in render order) for the frame's replay queue.
+fn render_sides(
+    template: &Template,
+    fields: &NoteFields,
+    ctx: &RenderContext,
+) -> (String, String, Vec<String>, Vec<String>) {
+    let mut front_sounds = Vec::new();
+    let front = render_side_with_sounds(
+        &template.front_pattern,
+        fields,
+        ctx,
+        Side::Front,
+        None,
+        &mut front_sounds,
+    );
+    let mut back_sounds = Vec::new();
+    let back = render_side_with_sounds(
         &template.back_pattern,
         fields,
         ctx,
         Side::Back,
         Some(front.as_str()),
+        &mut back_sounds,
     );
-    (front, back)
+    (front, back, front_sounds, back_sounds)
 }
 
 /// Render one template into a `RenderedCard`, wrapping each side in the
 /// `.card card{N}` element keyed by the template's ordinal. The back side gets
 /// the rendered front for `{{FrontSide}}`.
 fn render_one_card(template: &Template, fields: &NoteFields, ctx: &RenderContext) -> RenderedCard {
-    let (front, back) = render_sides(template, fields, ctx);
+    let (front, back, _front_sounds, _back_sounds) = render_sides(template, fields, ctx);
     RenderedCard {
         template_id: template.id,
         front: wrap_card(&front, template.ord),
@@ -325,23 +340,32 @@ fn render_one_card(template: &Template, fields: &NoteFields, ctx: &RenderContext
 }
 
 /// Render one template's side **without** the `.card` wrapper, plus the
-/// template's 0-based ordinal.
+/// template's 0-based ordinal and each side's resolved `[sound:]` names.
 ///
 /// This is for the sandboxed study frame, which mirrors Anki's DOM: the
 /// `card card{N}` class goes on `<body>` and the content lives, unwrapped, in
 /// `<div id="qa">` (see [`crate::sandbox::build_card_document`]). Standalone
 /// previews (browser / notes / summary) keep using [`RenderedCard`]'s wrapped
 /// sides.
+///
+/// Returns `(side_html, ordinal, front_sounds, back_sounds)`. The back frame's
+/// replay queue is `front_sounds ++ back_sounds` (Anki plays the question audio
+/// again on reveal) unless `skip_question_when_replaying_answer` is set.
 pub fn render_frame_side(
     templates: &[Template],
     template_id: i64,
     fields: &NoteFields,
     ctx: &RenderContext,
     back: bool,
-) -> Option<(String, i64)> {
+) -> Option<(String, i64, Vec<String>, Vec<String>)> {
     let template = templates.iter().find(|t| t.id == template_id)?;
-    let (front, back_html) = render_sides(template, fields, ctx);
-    Some((if back { back_html } else { front }, template.ord))
+    let (front, back_html, front_sounds, back_sounds) = render_sides(template, fields, ctx);
+    Some((
+        if back { back_html } else { front },
+        template.ord,
+        front_sounds,
+        back_sounds,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -375,6 +399,9 @@ enum Node {
     Conditional { key: String, negated: bool, children: Vec<Node> },
 }
 
+/// Test-only convenience wrapper (the production path uses
+/// [`render_side_with_sounds`]).
+#[cfg(test)]
 fn render_side(
     template: &str,
     fields: &NoteFields,
@@ -382,9 +409,22 @@ fn render_side(
     side: Side,
     frontside: Option<&str>,
 ) -> String {
+    render_side_with_sounds(template, fields, ctx, side, frontside, &mut Vec::new())
+}
+
+/// Like [`render_side`], additionally collecting the resolved `[sound:]` names
+/// (in render order) into `sounds`.
+fn render_side_with_sounds(
+    template: &str,
+    fields: &NoteFields,
+    ctx: &RenderContext,
+    side: Side,
+    frontside: Option<&str>,
+    sounds: &mut Vec<String>,
+) -> String {
     let nodes = parse_template(template);
     let mut out = String::with_capacity(template.len());
-    render_nodes(&nodes, fields, ctx, side, frontside, &mut out);
+    render_nodes(&nodes, fields, ctx, side, frontside, sounds, &mut out);
     out
 }
 
@@ -394,6 +434,7 @@ fn render_nodes(
     ctx: &RenderContext,
     side: Side,
     frontside: Option<&str>,
+    sounds: &mut Vec<String>,
     out: &mut String,
 ) {
     for node in nodes {
@@ -412,7 +453,7 @@ fn render_nodes(
                     continue;
                 }
                 let raw = resolve_field(key, fields, ctx);
-                let text = apply_filters(&raw, filters, ctx, side);
+                let text = apply_filters(&raw, filters, ctx, side, sounds);
                 out.push_str(&text);
             }
             Node::Conditional {
@@ -421,7 +462,7 @@ fn render_nodes(
                 children,
             } => {
                 if conditional_is_set(key, fields, ctx) != *negated {
-                    render_nodes(children, fields, ctx, side, frontside, out);
+                    render_nodes(children, fields, ctx, side, frontside, sounds, out);
                 }
             }
         }
@@ -456,10 +497,16 @@ fn resolve_field(key: &str, fields: &NoteFields, ctx: &RenderContext) -> String 
     }
 }
 
-fn apply_filters(raw: &str, filters: &[String], ctx: &RenderContext, side: Side) -> String {
+fn apply_filters(
+    raw: &str,
+    filters: &[String],
+    ctx: &RenderContext,
+    side: Side,
+    sounds: &mut Vec<String>,
+) -> String {
     // Media references (`<img src>` / `[sound:]`) are rewritten from the raw
     // field HTML before any escaping filter runs.
-    let mut text = rewrite_media(raw, ctx.media);
+    let mut text = rewrite_media(raw, ctx.media, sounds);
     for filter in filters {
         text = match filter.as_str() {
             "text" => html_escape(&text),
@@ -547,19 +594,44 @@ fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn rewrite_media(text: &str, media: Option<&HashMap<String, String>>) -> String {
-    let mut out = text.to_string();
+fn rewrite_media(
+    text: &str,
+    media: Option<&HashMap<String, String>>,
+    sounds: &mut Vec<String>,
+) -> String {
+    // Rewrite resolved `src="name"` / `src='name'` references first.
+    let mut with_src = text.to_string();
     if let Some(map) = media {
         for (name, url) in map {
-            out = out.replace(&format!("src=\"{name}\""), &format!("src=\"{url}\""));
-            out = out.replace(&format!("src='{name}'"), &format!("src='{url}'"));
-            // A resolved sound becomes an Anki-style replay control — a bare
-            // attribute-less `<audio>` renders nothing and never plays.
-            out = out.replace(&format!("[sound:{name}]"), &replay_button(name));
+            with_src = with_src.replace(&format!("src=\"{name}\""), &format!("src=\"{url}\""));
+            with_src = with_src.replace(&format!("src='{name}'"), &format!("src='{url}'"));
         }
     }
-    // Unresolved sound markers degrade gracefully: no control, no literal tag.
-    strip_unresolved_sounds(&out)
+    // One ordered left-to-right pass over `[sound:…]`, so the recorded replay
+    // queue matches the rendered control order (and duplicates are kept, as in
+    // Anki). A resolved sound becomes an Anki-style replay control; an
+    // unresolved/malformed marker degrades gracefully (no control, no literal
+    // tag).
+    let mut out = String::with_capacity(with_src.len());
+    let mut rest = with_src.as_str();
+    while let Some(pos) = rest.find("[sound:") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + "[sound:".len()..];
+        let Some(end) = after.find(']') else {
+            out.push_str(&rest[pos..]);
+            return out;
+        };
+        let name = &after[..end];
+        if let Some(map) = media {
+            if map.contains_key(name) {
+                out.push_str(&replay_button(name));
+                sounds.push(name.to_string());
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Render one `[sound:name]` as an Anki-style replay control: a `.replay-button`
@@ -582,27 +654,6 @@ fn replay_button(name: &str) -> String {
          <path d=\"M46 18a18 18 0 0 1 0 28\" class=\"replay-button-wave\"/>\
          </svg></a>"
     )
-}
-
-/// Remove any remaining `[sound:…]` markers (unresolved media) so rendered HTML
-/// never shows a literal tag. A malformed marker with no closing `]` is left
-/// untouched (there is nothing to strip safely).
-fn strip_unresolved_sounds(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(pos) = rest.find("[sound:") {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + "[sound:".len()..];
-        match after.find(']') {
-            Some(end) => rest = &after[end + 1..],
-            None => {
-                out.push_str(&rest[pos..]);
-                return out;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 fn cloze_expand(text: &str, ord: Option<usize>, side: Side) -> String {
@@ -811,7 +862,7 @@ mod tests {
     #[test]
     fn later_template_keeps_base_card_class_in_night_mode() {
         let templates = vec![template(20, 0), template(21, 1)];
-        let (side, ord) =
+        let (side, ord, _front_sounds, _back_sounds) =
             render_frame_side(&templates, 21, &fields(), &RenderContext::default(), false)
                 .expect("rendered");
         assert_eq!(ord, 1, "ord-1 template");
