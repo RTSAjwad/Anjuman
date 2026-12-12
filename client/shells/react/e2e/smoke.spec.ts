@@ -560,7 +560,7 @@ test("deck counts: exhausting one deck's new limit leaves another deck's new car
   }
 })
 
-test("second card template keeps the base .card class in dark mode", async ({ request }) => {
+test("card templates match Anki's DOM classes in dark mode", async ({ request }) => {
   const suffix = Date.now().toString(36)
   const token = await apiLogin(request, "teacher@school1.com", "teach123")
   const auth = { Authorization: `Bearer ${token}` }
@@ -590,24 +590,33 @@ test("second card template keeps the base .card class in dark mode", async ({ re
     const note = (await noteRes.json()) as { cards: Array<{ id: number; template_name: string }> }
     expect(note.cards.length, "note type 2 generates two cards").toBe(2)
 
+    const first = note.cards.find((c) => c.template_name === "Card 1")
     const second = note.cards.find((c) => c.template_name === "Card 2")
+    expect(first, "first-template card").toBeTruthy()
     expect(second, "second-template card").toBeTruthy()
 
-    // Dark mode is the case that used to lose the note type's `.card` styling:
-    // the ord-1 wrapper must carry the base class (Anki: `card card2`) and the
-    // night body must keep `card` too.
-    const frameRes = await request.get(`${API}/cards/${second!.id}/frame?side=front&night=true`, {
+    // Anki puts `card card{N}` (1-based) on `<body>` and renders the side inside
+    // `<div id="qa">` with no `.card` content wrapper. Night adds `nightMode`.
+    const secondFrameRes = await request.get(`${API}/cards/${second!.id}/frame?side=front&night=true`, {
       headers: auth,
     })
-    expect(frameRes.ok(), "render second-template frame").toBeTruthy()
-    const frame = (await frameRes.json()) as { srcdoc: string }
-    // Tolerant of where Anki puts the classes (on `<body>`; we also wrap): assert
-    // the ord-1 card carries a `card2` class and the night body keeps `card`.
-    expect(frame.srcdoc, "ord-1 card carries a card2 class").toMatch(/class="[^"]*card2[^"]*"/)
-    expect(frame.srcdoc, "night body keeps the card class").toMatch(
-      /<body class="[^"]*card[^"]*nightMode[^"]*"/,
+    expect(secondFrameRes.ok(), "render second-template frame").toBeTruthy()
+    const secondFrame = (await secondFrameRes.json()) as { srcdoc: string }
+    expect(secondFrame.srcdoc, "ord-1 body is card card2").toContain(
+      '<body class="card card2 nightMode">',
     )
-    expect(frame.srcdoc, "note-type styling injected").toContain("font-family: arial")
+    expect(secondFrame.srcdoc, "content lives in #qa").toContain('<div id="qa">')
+    expect(secondFrame.srcdoc, "no .card content wrapper").not.toContain('<div class="card')
+    expect(secondFrame.srcdoc, "note-type styling injected").toContain("font-family: arial")
+
+    const firstFrameRes = await request.get(`${API}/cards/${first!.id}/frame?side=front&night=true`, {
+      headers: auth,
+    })
+    expect(firstFrameRes.ok(), "render first-template frame").toBeTruthy()
+    const firstFrame = (await firstFrameRes.json()) as { srcdoc: string }
+    expect(firstFrame.srcdoc, "ord-0 body is card card1").toContain(
+      '<body class="card card1 nightMode">',
+    )
   } finally {
     if (deckId !== null) {
       await request.delete(`${API}/decks/${deckId}?cascade=true`, { headers: auth }).catch(() => {})
