@@ -101,6 +101,9 @@ Consequences:
 
 - A brief **content flicker** on side/card changes is inherent to reloading a
   document. It is **accepted for now**; the shell does not try to eliminate it.
+  An optional **cross-fade** (`Fade in new card` in Settings → Appearance, off by
+  default, stored client-side like the theme) can hide it for users who prefer
+  that.
 - The shell keeps the **previous iframe visible until the new one reports
   `anki:rendered`** (double-buffered: the next frame loads behind the current
   one and is raised when ready), so there is no flicker from an *absent* iframe —

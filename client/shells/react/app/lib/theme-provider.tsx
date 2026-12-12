@@ -16,10 +16,14 @@ interface ThemeContextValue {
   /** Card palette used while the resolved theme is dark. */
   cardDarkStyle: CardDarkStyle;
   setCardDarkStyle: (style: CardDarkStyle) => void;
+  /** Cross-fade the study card in when a new frame becomes visible. */
+  cardFade: boolean;
+  setCardFade: (enabled: boolean) => void;
 }
 
 const STORAGE_KEY = "anjuman-theme";
 const CARD_STYLE_KEY = "anjuman-card-dark-style";
+const CARD_FADE_KEY = "anjuman-card-fade";
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
@@ -48,6 +52,11 @@ function readStoredCardStyle(): CardDarkStyle {
   return "anki";
 }
 
+function readStoredCardFade(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.localStorage.getItem(CARD_FADE_KEY) === "true";
+}
+
 function applyThemeClass(resolved: "light" | "dark") {
   const root = document.documentElement;
   root.classList.toggle("dark", resolved === "dark");
@@ -60,6 +69,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     theme === "system" ? (systemPrefersDark() ? "dark" : "light") : theme,
   );
   const [cardDarkStyle, setCardDarkStyleState] = useState<CardDarkStyle>(readStoredCardStyle);
+  const [cardFade, setCardFadeState] = useState<boolean>(readStoredCardFade);
 
   const setTheme = useCallback((next: Theme) => {
     setThemeState(next);
@@ -72,6 +82,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setCardDarkStyleState(next);
     if (typeof window !== "undefined") {
       window.localStorage.setItem(CARD_STYLE_KEY, next);
+    }
+  }, []);
+
+  const setCardFade = useCallback((next: boolean) => {
+    setCardFadeState(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(CARD_FADE_KEY, next ? "true" : "false");
     }
   }, []);
 
@@ -99,8 +116,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   const value = useMemo(
-    () => ({ theme, resolvedTheme, setTheme, cardDarkStyle, setCardDarkStyle }),
-    [theme, resolvedTheme, setTheme, cardDarkStyle, setCardDarkStyle],
+    () => ({ theme, resolvedTheme, setTheme, cardDarkStyle, setCardDarkStyle, cardFade, setCardFade }),
+    [theme, resolvedTheme, setTheme, cardDarkStyle, setCardDarkStyle, cardFade, setCardFade],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
@@ -119,4 +136,10 @@ export function useTheme(): ThemeContextValue {
 export function useCardDarkStyle(): Pick<ThemeContextValue, "cardDarkStyle" | "setCardDarkStyle"> {
   const { cardDarkStyle, setCardDarkStyle } = useTheme();
   return { cardDarkStyle, setCardDarkStyle };
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function useCardFade(): Pick<ThemeContextValue, "cardFade" | "setCardFade"> {
+  const { cardFade, setCardFade } = useTheme();
+  return { cardFade, setCardFade };
 }

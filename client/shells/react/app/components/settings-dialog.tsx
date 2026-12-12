@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from "react"
 import type { Event, PreferencesView } from "shared_types/app"
 import { eventPreferencesRequested, eventPreferencesSave } from "shared_types/app"
-import { useCardDarkStyle, useTheme } from "../lib/theme-provider"
+import { useCardDarkStyle, useCardFade, useTheme } from "../lib/theme-provider"
 import { Button } from "~/components/ui/button"
 import { Input } from "~/components/ui/input"
 import { Label } from "~/components/ui/label"
+import { Switch } from "~/components/ui/switch"
 import { Separator } from "~/components/ui/separator"
 import {
   Dialog,
@@ -37,6 +38,7 @@ function prefKey(p: PreferencesView | null | undefined): string {
 export function SettingsDialog({ open, onOpenChange, preferences, error, update }: Props) {
   const { theme, setTheme } = useTheme()
   const { cardDarkStyle, setCardDarkStyle } = useCardDarkStyle()
+  const { cardFade, setCardFade } = useCardFade()
 
   const [learnAhead, setLearnAhead] = useState("")
   const [dayStart, setDayStart] = useState("")
@@ -196,6 +198,19 @@ export function SettingsDialog({ open, onOpenChange, preferences, error, update 
             <p className="text-xs text-muted-foreground">
               Used for cards while the app is dark.
             </p>
+            <div className="flex items-center justify-between gap-4 pt-1">
+              <div className="flex flex-col">
+                <Label className="text-xs text-muted-foreground">Fade in new card</Label>
+                <p className="text-xs text-muted-foreground">
+                  Cross-fade the next card in instead of showing it instantly.
+                </p>
+              </div>
+              <Switch
+                checked={cardFade}
+                onCheckedChange={setCardFade}
+                aria-label="Fade in new card"
+              />
+            </div>
           </div>
         </div>
 

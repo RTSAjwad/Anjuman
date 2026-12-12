@@ -18,7 +18,7 @@ import {
 } from "shared_types/app";
 import type { Event } from "shared_types/app";
 import { cn } from "~/lib/utils";
-import { useCardDarkStyle, useTheme, type CardDarkStyle } from "~/lib/theme-provider";
+import { useCardDarkStyle, useCardFade, useTheme, type CardDarkStyle } from "~/lib/theme-provider";
 import { Button } from "~/components/ui/button";
 import { Badge } from "~/components/ui/badge";
 import { Input } from "~/components/ui/input";
@@ -170,8 +170,8 @@ export function replayStudyAudio() {
 }
 
 // One mounted frame in the double-buffered host (`shown` = visible + receives
-// input; a non-shown layer is the incoming frame, transparent on top).
-type FrameLayer = { id: number; frame: StudyFrameView; shown: boolean };
+// input; `leaving` = the previous frame, kept briefly behind the new one).
+type FrameLayer = { id: number; frame: StudyFrameView; shown: boolean; leaving: boolean };
 
 function StudyCard({
   card,
@@ -187,6 +187,7 @@ function StudyCard({
   const [revealed, setRevealed] = useState(false);
   const { resolvedTheme } = useTheme();
   const { cardDarkStyle } = useCardDarkStyle();
+  const { cardFade } = useCardFade();
   const isDark = resolvedTheme === "dark";
   // Card palette: Anki's exact dark canvas (or AnkiDroid's) in dark, white in
   // light. The server ignores the style in light mode, so request "anki" there.
@@ -243,7 +244,7 @@ function StudyCard({
     // Start loading the next frame immediately (behind the current one).
     setLayers((prev) => [
       ...prev.filter((l) => l.shown),
-      { id: nextLayerId.current++, frame: latest, shown: false },
+      { id: nextLayerId.current++, frame: latest, shown: false, leaving: false },
     ]);
   }, [targetSrcdoc, shownSrcdoc, layers]);
 
@@ -392,7 +393,15 @@ function StudyCard({
           // underneath for a moment so there is never an empty/blank frame, then
           // drop it. No fade.
           if (!layer.shown) {
-            setLayers((prev) => prev.map((l) => ({ ...l, shown: l.id === id })));
+            setLayers((prev) =>
+              prev.map((l) =>
+                l.id === id
+                  ? { ...l, shown: true, leaving: false }
+                  : l.shown
+                    ? { ...l, shown: false, leaving: true }
+                    : l,
+              ),
+            );
             window.setTimeout(() => {
               setLayers((prev) => prev.filter((l) => l.id === id));
             }, 250);
@@ -455,9 +464,13 @@ function StudyCard({
               style={{
                 // The shown frame is on top; the incoming frame renders underneath
                 // (fully visible to the browser, so it decodes and paints) and is
-                // promoted to the top on `anki:rendered`. No opacity/cover hack.
+                // promoted to the top on `anki:rendered`. When "Fade in new card"
+                // is enabled the promoted frame fades in over the previous one
+                // (kept mounted underneath); otherwise it appears instantly.
                 zIndex: layer.shown ? 2 : 1,
                 pointerEvents: layer.shown ? "auto" : "none",
+                opacity: layer.shown || layer.leaving || !cardFade ? 1 : 0,
+                transition: cardFade ? "opacity 150ms ease-out" : undefined,
               }}
               sandbox={layer.frame.sandbox}
               allow="autoplay"

@@ -313,6 +313,12 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   const prefs = page.getByRole("dialog")
   await expect(prefs.getByRole("heading", { name: "Preferences" })).toBeVisible()
   await prefs.getByRole("button", { name: "AnkiDroid", exact: true }).click()
+  // "Fade in new card" toggles the iframe's opacity transition (default off).
+  const fadeSwitch = prefs.getByRole("switch", { name: "Fade in new card" })
+  await fadeSwitch.click()
+  await expect(cardFrame).toHaveCSS("transition-duration", "0.15s")
+  await fadeSwitch.click()
+  await expect(cardFrame).toHaveCSS("transition-duration", "0s")
   await page.keyboard.press("Escape")
   await expect(prefs).toBeHidden()
   await expect(cardFrame).toHaveAttribute(

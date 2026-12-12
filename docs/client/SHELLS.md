@@ -240,8 +240,9 @@ between the core agent and the shell agent.
     flicker from a *missing* iframe. A brief content flicker during the new
     document's load is **expected and accepted**: Anjuman renders every
     side/card as a fresh sandboxed iframe, whereas Anki updates the existing
-    card DOM in place. No cross-fade for now. See
-    [`support/anki-parity.md`](../support/anki-parity.md) §2.3.1.
+    card DOM in place. An optional cross-fade (**Fade in new card** in
+    Settings → Appearance, off by default, `localStorage`-backed like the theme)
+    can mask it. See [`support/anki-parity.md`](../support/anki-parity.md) §2.3.1.
   - **Gotchas**: generated code needs `verbatimModuleSyntax:false`; WASM-dependent
     modules must be `.client.ts(x)` (SPA prerender would otherwise import the wasm
     package server-side); generated KV bytes are `number[]` vs HTTP `Uint8Array`;
