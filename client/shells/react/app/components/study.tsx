@@ -377,17 +377,11 @@ function StudyCard({
         case "anki:resize":
           // The iframe fills the panel, so no host-side sizing is needed.
           break;
-        case "anki:rendered": {
-          // `load` fires once resources are fetched, but images may still be
-          // decoding. Let the (covered) frame paint a couple of frames before
-          // revealing, so its first visible frame is fully drawn — no image
-          // pop-in. The cover shows the matching canvas meanwhile.
-          const ready = shownSrcdocRef.current;
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => setReadySrcdoc(ready));
-          });
+        case "anki:rendered":
+          // The shim signals only after images are decoded, fonts settled, and
+          // the document has painted — so reveal immediately (no fade).
+          setReadySrcdoc(shownSrcdocRef.current);
           break;
-        }
         case "anki:error":
           // Template-script error: warn (not `console.error`, which the smoke
           // harness treats as a failure).
