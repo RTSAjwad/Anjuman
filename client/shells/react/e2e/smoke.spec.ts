@@ -248,9 +248,9 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await expect(cardFrame).toBeVisible({ timeout: 20_000 })
   await expect(cardFrame).toHaveAttribute("sandbox", /allow-scripts/)
   await expect(cardFrame).toHaveAttribute("srcdoc", /<html/i)
-  // The shell covers the frame until it has finished rendering (anki:rendered +
-  // a paint), then removes the cover — assert it actually reveals.
-  await expect(page.locator('[data-slot="study-card-cover"]')).toHaveCount(0)
+  // Double-buffered: only the rendered frame carries the "Study card" title; the
+  // incoming one is titled differently. Assert exactly one active frame.
+  await expect(page.locator('iframe[title="Study card"]')).toHaveCount(1)
   const cardBody = page.frameLocator('iframe[title="Study card"]').locator("body")
   await expect(cardBody).toContainText(/\S/)
 

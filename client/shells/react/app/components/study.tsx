@@ -169,6 +169,10 @@ export function replayStudyAudio() {
     ?.contentWindow?.postMessage({ type: "anki:replay" }, "*");
 }
 
+// One mounted frame in the double-buffered host (`shown` = visible + receives
+// input; a non-shown layer is the incoming frame, transparent on top).
+type FrameLayer = { id: number; frame: StudyFrameView; shown: boolean };
+
 function StudyCard({
   card,
   studyFrame,
@@ -209,39 +213,42 @@ function StudyCard({
     studyFrame.card_dark_style === cardStyle;
   const frame = frameMatches ? studyFrame : null;
 
-  // Keep the previous card visible while the next frame's images download, then
-  // swap it in. The iframe stays hidden until its document reports
-  // `anki:rendered` (sent on `load`, i.e. images loaded), so a new card never
-  // paints half-loaded (text first, images popping in afterwards). The matching
-  // canvas colour shows through meanwhile. The placeholder only appears on the
-  // very first load, or on an error with nothing to fall back to.
-  const [shownFrame, setShownFrame] = useState<StudyFrameView | null>(null);
-  const [readySrcdoc, setReadySrcdoc] = useState<string | null>(null);
-  const shownSrcdoc = shownFrame?.srcdoc ?? null;
-  const shownSrcdocRef = useRef<string | null>(shownSrcdoc);
-  shownSrcdocRef.current = shownSrcdoc;
+  // Double-buffered frame hosting: keep the current card mounted and visible
+  // while the next frame loads in a second, transparent iframe on top. When the
+  // new frame reports `anki:rendered` (images decoded, fonts settled, painted) it
+  // is flipped to visible in the same commit that drops the old one — so the card
+  // area never goes blank between cards, and no content pops in (no fade).
+  const [layers, setLayers] = useState<FrameLayer[]>([]);
+  const layersRef = useRef<FrameLayer[]>(layers);
+  layersRef.current = layers;
+  const nextLayerId = useRef(1);
+  const layerEls = useRef(new Map<number, HTMLIFrameElement>());
   const latestFrameRef = useRef<StudyFrameView | null>(frame);
   latestFrameRef.current = frame;
 
+  const shownLayer = layers.find((l) => l.shown) ?? null;
+  const shownSrcdoc = shownLayer?.frame.srcdoc ?? null;
   const targetSrcdoc = frame?.srcdoc ?? null;
+
   useEffect(() => {
     if (!targetSrcdoc || targetSrcdoc === shownSrcdoc) return;
+    const pending = layers.find((l) => !l.shown);
+    if (pending?.frame.srcdoc === targetSrcdoc) return;
     let cancelled = false;
     void preloadFrameImages(targetSrcdoc).finally(() => {
       const latest = latestFrameRef.current;
       // Drop a stale preload if another frame superseded this one.
       if (cancelled || !latest || latest.srcdoc !== targetSrcdoc) return;
-      setShownFrame(latest);
+      setLayers((prev) => [
+        ...prev.filter((l) => l.shown),
+        { id: nextLayerId.current++, frame: latest, shown: false },
+      ]);
     });
     return () => {
       cancelled = true;
     };
-  }, [targetSrcdoc, shownSrcdoc]);
+  }, [targetSrcdoc, shownSrcdoc, layers]);
 
-  const displayFrame = shownFrame;
-  const contentReady = shownSrcdoc !== null && readySrcdoc === shownSrcdoc;
-
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const requested = useRef<string | null>(null);
   const inFlight = useRef<string | null>(null);
 
@@ -356,9 +363,17 @@ function StudyCard({
   // Narrow host-side bridge for the sandbox. The frame has an opaque origin, so
   // validate the sender via `event.source` rather than `event.origin`.
   useEffect(() => {
+    function layerIdFor(source: MessageEventSource | null): number | null {
+      for (const [id, el] of layerEls.current) {
+        if (el.contentWindow === source) return id;
+      }
+      return null;
+    }
     function onMessage(event: MessageEvent) {
-      const win = iframeRef.current?.contentWindow;
-      if (!win || event.source !== win) return;
+      const id = layerIdFor(event.source);
+      if (id === null) return;
+      const layer = layersRef.current.find((l) => l.id === id);
+      if (!layer) return;
       const data = event.data as {
         type?: unknown;
         cmd?: unknown;
@@ -373,14 +388,20 @@ function StudyCard({
       if (!data || typeof data.type !== "string") return;
 
       switch (data.type) {
+        case "anki:rendered":
+          // The freshly loaded frame is fully painted; show it and drop the old
+          // one atomically — no blank gap, no fade.
+          if (!layer.shown) {
+            setLayers((prev) => {
+              const pending = prev.find((l) => l.id === id && !l.shown);
+              if (!pending) return prev;
+              return [{ ...pending, shown: true }];
+            });
+          }
+          break;
         case "anki:ready":
         case "anki:resize":
           // The iframe fills the panel, so no host-side sizing is needed.
-          break;
-        case "anki:rendered":
-          // The shim signals only after images are decoded, fonts settled, and
-          // the document has painted — so reveal immediately (no fade).
-          setReadySrcdoc(shownSrcdocRef.current);
           break;
         case "anki:error":
           // Template-script error: warn (not `console.error`, which the smoke
@@ -388,9 +409,8 @@ function StudyCard({
           console.warn("Card script error:", data.message);
           break;
         case "anki:key":
-          // Reviewer key forwarded from inside the frame when it has focus. The
-          // shim already filtered IME/editable/template-handled keys, so treat
-          // it like host keydown (`editable: false`).
+          // Only the visible frame drives the host keymap.
+          if (!layer.shown) break;
           handleKeyRef.current({
             key: typeof data.key === "string" ? data.key : "",
             shiftKey: data.shiftKey === true,
@@ -402,6 +422,7 @@ function StudyCard({
           });
           break;
         case "anki:pycmd": {
+          if (!layer.shown) break;
           const cmd = typeof data.cmd === "string" ? data.cmd : "";
           // Add-on-less allowlist: reveal on "ans"; `play:<name>` is media
           // (core-owned) and every other/add-on command is a no-op.
@@ -418,29 +439,31 @@ function StudyCard({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {displayFrame ? (
+      {layers.length > 0 ? (
         <div className="relative flex min-h-0 flex-1" style={{ backgroundColor: cardCanvas }}>
-          <iframe
-            ref={iframeRef}
-            className="w-full min-h-0 flex-1 border-none"
-            style={{ backgroundColor: cardCanvas }}
-            sandbox={displayFrame.sandbox}
-            allow="autoplay"
-            srcDoc={displayFrame.srcdoc}
-            title="Study card"
-          />
-          {!contentReady && (
-            // Opaque canvas cover: the iframe stays fully visible (so it actually
-            // paints + decodes images underneath) while we hide it. Removing the
-            // cover reveals already-painted content instantly — no fade, no
-            // partial-content flash.
-            <div
-              data-slot="study-card-cover"
-              className="absolute inset-0"
-              style={{ backgroundColor: cardCanvas }}
-              aria-hidden="true"
+          {layers.map((layer) => (
+            <iframe
+              key={layer.id}
+              ref={(el) => {
+                if (el) layerEls.current.set(layer.id, el);
+                else layerEls.current.delete(layer.id);
+              }}
+              className="absolute inset-0 h-full w-full border-none"
+              style={{
+                backgroundColor: cardCanvas,
+                // The loading frame is transparent and on top so it paints and
+                // decodes in place; on `anki:rendered` it becomes the visible
+                // frame in the same commit the old one is dropped.
+                opacity: layer.shown ? 1 : 0,
+                zIndex: layer.shown ? 1 : 2,
+                pointerEvents: layer.shown ? "auto" : "none",
+              }}
+              sandbox={layer.frame.sandbox}
+              allow="autoplay"
+              srcDoc={layer.frame.srcdoc}
+              title={layer.shown ? "Study card" : "Study card (loading)"}
             />
-          )}
+          ))}
         </div>
       ) : (
         <div
