@@ -257,7 +257,13 @@ const AUDIO_NIGHT: &str = "\
 #[must_use]
 pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOptions) -> String {
     let csp = csp(&opts.media_origin);
-    let body_class = if opts.night_mode { "nightMode" } else { "card" };
+    // Anki keeps the `card` class on `<body>` in both themes (`card cardN …
+    // nightMode`); keeping it in night mode preserves any `.card`-scoped styling.
+    let body_class = if opts.night_mode {
+        "card nightMode"
+    } else {
+        "card"
+    };
     let night_base = if opts.night_mode { NIGHT_MODE_BASE } else { "" };
     let audio_night = if opts.night_mode { AUDIO_NIGHT } else { "" };
     let shim = shim_js();

@@ -321,14 +321,16 @@ fn render_one_card(template: &Template, fields: &NoteFields, ctx: &RenderContext
 // Internals
 // ---------------------------------------------------------------------------
 
-/// The `.card` class name for a template at the given 0-based ordinal, matching
-/// Anki: the first card type is `.card`, and every later one is `.cardN` (N =
-/// ordinal).
+/// The wrapper class for a template at the given 0-based ordinal, matching
+/// Anki's `body_classes_for_card_ord`: the base `.card` class is always present
+/// (so the note type's `.card { … }` styling always applies), plus a 1-based
+/// `.cardN` for later templates (ord 1 → `card card2`). The first template uses
+/// the bare `.card` class.
 fn card_wrapper_class(ord: i64) -> String {
     if ord == 0 {
         "card".to_string()
     } else {
-        format!("card{ord}")
+        format!("card card{}", ord + 1)
     }
 }
 
@@ -760,8 +762,10 @@ mod tests {
         assert_eq!(rendered.back, "<div class=\"card\">hola<hr>hello</div>");
     }
 
-    /// The wrapper class reflects the template's ordinal: `.card` for the first
-    /// template, `.card1` (etc.) for later ones, matching Anki's multi-card types.
+    /// The wrapper class reflects the template's ordinal, Anki-style: `.card` for
+    /// the first template, and `card card{N+1}` (`card card2` for ord 1) for later
+    /// ones — the base `.card` class is always present so the note type's `.card`
+    /// styling applies to every template (regression for US-4.6.1).
     #[test]
     fn render_cards_suffixes_wrapper_class_by_ordinal() {
         let templates = vec![template(10, 0), template(11, 1)];
@@ -771,8 +775,39 @@ mod tests {
         assert_eq!(rendered[0].template_id, 10);
         assert!(rendered[0].front.starts_with("<div class=\"card\">"));
         assert_eq!(rendered[1].template_id, 11);
-        assert!(rendered[1].front.starts_with("<div class=\"card1\">"));
-        assert!(rendered[1].back.starts_with("<div class=\"card1\">"));
+        assert!(
+            rendered[1].front.starts_with("<div class=\"card card2\">"),
+            "second template must keep the base .card class: {}",
+            rendered[1].front
+        );
+        assert!(rendered[1].back.starts_with("<div class=\"card card2\">"));
+    }
+
+    /// A note type whose CSS only targets `.card` still styles a card at ord 1 —
+    /// the base `.card` class is present — and the same holds in night mode (body
+    /// and wrapper both carry `.card`), so styling does not depend on the theme.
+    #[test]
+    fn later_template_keeps_base_card_class_in_night_mode() {
+        let templates = vec![template(20, 0), template(21, 1)];
+        let rendered = render_card_with_context(&templates, 21, &fields(), &RenderContext::default())
+            .expect("rendered");
+        assert!(
+            rendered.front.starts_with("<div class=\"card card2\">"),
+            "ord-1 wrapper keeps .card: {}",
+            rendered.front
+        );
+
+        let doc = crate::sandbox::build_card_document(
+            &rendered.front,
+            ".card { color: red; }",
+            &crate::sandbox::SandboxOptions {
+                night_mode: true,
+                ..crate::sandbox::SandboxOptions::default()
+            },
+        );
+        assert!(doc.contains(".card { color: red; }"), "styling injected: {doc}");
+        assert!(doc.contains("<div class=\"card card2\">"), "wrapper keeps .card: {doc}");
+        assert!(doc.contains("card nightMode"), "body keeps card in night mode: {doc}");
     }
 
     /// The renderer keeps author HTML inside the template intact, only wrapping

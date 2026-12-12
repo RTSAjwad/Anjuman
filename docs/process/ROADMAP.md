@@ -1368,7 +1368,7 @@ the card instead of being inert.
 `<div class="cardN">` for the Nth card type of a multi-template note type),
 **injected at render time**, not present in the template text — which is why the
 template editor shows only `{{Front}}`. The wrapper is what makes both the
-seeded `.card` rule and author card-scoped rules (`.card`, `.card1`, …) bind.
+seeded `.card` rule and author card-scoped rules (`.card`, `.cardN`, …) bind.
 Without it, the seeded `.card { arial / 20px / centered / black-on-white }` rule
 matches nothing.
 
@@ -1379,11 +1379,15 @@ matches nothing.
       contains `<div class="card">…</div>`. **The seed `front_pattern`/
       `back_pattern` stay bare** (`{{Front}}`, `{{Front}}<hr>{{Back}}`) — no seed
       migration changes template text.
-- [x] The wrapper class reflects the card-type ordinal, matching Anki:
-      ordinal 0 → `class="card"`, ordinal 1 → `class="card1"` (the
-      `render_card`/`render_cards` callsites already pass `template_id`/the
-      template, so the renderer needs the template's ordinal to emit the right
-      suffix).
+- [x] The wrapper class reflects the card-type ordinal, matching Anki's
+      `body_classes_for_card_ord`: the base `card` class is **always present** so
+      the note type's `.card { … }` styling applies to every template, plus a
+      1-based `card{ord+1}` suffix on later templates (ordinal 1 →
+      `class="card card2"`; the first template uses `class="card"`). The
+      `render_card`/`render_cards` callsites already pass the template's ordinal.
+      *(Regression fixed: the previous 0-based `card{ord}` dropped the base class
+      and misfired `.card1`/`.card2` by one, leaving second+ templates unstyled in
+      night mode.)*
 - [x] The renderer does **not** strip or rewrite author HTML *inside* the
       template — it still only expands `{{Field}}`; the `.card` wrapper is added
       *around* the expanded result, never into the author's own markup.
@@ -1393,8 +1397,10 @@ matches nothing.
       `render_card_preserves_author_html_in_template` (all in
       `server/src/note_types.rs` unit tests) +
       `note_cards_wrap_front_and_back_in_card_wrapper` (`server/tests/notes_browser.rs`,
-      the end-to-end "Basic" `.card` case). The multi-template `.card1` case is
-      covered by `render_cards_suffixes_wrapper_class_by_ordinal`.
+      the end-to-end "Basic" `.card` case), plus
+      `later_template_keeps_base_card_class_in_night_mode` (unit) and
+      `later_template_keeps_base_card_class_in_night_frame` (integration) for the
+      second-template `.card card2` / night-mode case.
 - [x] `cargo test` + OpenAPI generation pass; no new warnings.
 
 **Dependency:** none — pure server renderer + no wire-shape change (the shell

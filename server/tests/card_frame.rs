@@ -174,6 +174,89 @@ async fn sound_tag_renders_a_replay_control() {
 }
 
 #[tokio::test]
+async fn later_template_keeps_base_card_class_in_night_frame() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (student_id, token) = common::create_user(&app, common::UserRole::Student).await;
+
+    // Deck owned by the student (studyable).
+    let deck_id: i64 = sqlx::query_scalar(
+        "INSERT INTO decks (school_id, title, created_by) VALUES (1, 'Styled', $1) RETURNING id",
+    )
+    .bind(student_id)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+
+    // A note type whose styling only targets `.card` (no .card1/.card2), with two
+    // templates; the card is on ord 1.
+    let note_type_id: i64 = sqlx::query_scalar(
+        "INSERT INTO note_types (school_id, name, field_names, styling) \
+         VALUES (1, $1, '[\"Front\",\"Back\"]', '.card { color: red; }') RETURNING id",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    let tpl0: i64 = sqlx::query_scalar(
+        "INSERT INTO note_type_templates (note_type_id, ord, name, front_pattern, back_pattern) \
+         VALUES ($1, 0, 'Listen', '{{Front}}', '{{Front}}<hr>{{Back}}') RETURNING id",
+    )
+    .bind(note_type_id)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    let tpl1: i64 = sqlx::query_scalar(
+        "INSERT INTO note_type_templates (note_type_id, ord, name, front_pattern, back_pattern) \
+         VALUES ($1, 1, 'Read', '{{Front}}', '{{Front}}<hr>{{Back}}') RETURNING id",
+    )
+    .bind(note_type_id)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    let _ = tpl0;
+    let note_id: i64 = sqlx::query_scalar(
+        "INSERT INTO notes (note_type_id, fields_json) VALUES ($1, '{\"Front\":\"Q\",\"Back\":\"A\"}') RETURNING id",
+    )
+    .bind(note_type_id)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    let card_id: i64 = sqlx::query_scalar(
+        "INSERT INTO cards (note_id, deck_id, template_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(note_id)
+    .bind(deck_id)
+    .bind(tpl1)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+
+    let (status, frame) = get_frame(&app, card_id, "side=front&night=true", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    let frame = frame.expect("CardFrame body");
+
+    // The note type's `.card` styling is injected, the ord-1 wrapper keeps the
+    // base `.card` class (`card card2`), and the night body keeps `card` too — so
+    // the reading template is styled exactly like the listening one.
+    assert!(
+        frame.srcdoc.contains(".card { color: red; }"),
+        "styling must be injected: {}",
+        frame.srcdoc
+    );
+    assert!(
+        frame.srcdoc.contains("<div class=\"card card2\">"),
+        "ord-1 wrapper must keep the base .card class: {}",
+        frame.srcdoc
+    );
+    assert!(
+        frame.srcdoc.contains("card nightMode"),
+        "night body must keep the base .card class: {}",
+        frame.srcdoc
+    );
+}
+
+#[tokio::test]
 async fn autoplay_follows_dont_play_audio_automatically() {
     let _guard = common::db_guard().await;
     let app = common::TestApp::new().await;
