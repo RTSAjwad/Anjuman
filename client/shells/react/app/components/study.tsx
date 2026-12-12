@@ -206,6 +206,16 @@ function StudyCard({
     studyFrame.night === isDark;
   const frame = frameMatches ? studyFrame : null;
 
+  // Keep the last successfully rendered frame mounted while the next side/card
+  // is fetched, so transitions don't drop to a loader (Anki keeps the current
+  // card visible until the next is ready). The placeholder then only shows on
+  // the very first load, or on an error with nothing to fall back to.
+  const lastFrameRef = useRef<StudyFrameView | null>(null);
+  useEffect(() => {
+    if (frame) lastFrameRef.current = frame;
+  }, [frame]);
+  const displayFrame = frame ?? (studyFrameError ? null : lastFrameRef.current);
+
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const requested = useRef<string | null>(null);
   const inFlight = useRef<string | null>(null);
@@ -379,14 +389,14 @@ function StudyCard({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {frame ? (
+      {displayFrame ? (
         <iframe
           ref={iframeRef}
           className="w-full min-h-0 flex-1 border-none"
           style={{ backgroundColor: cardCanvas }}
-          sandbox={frame.sandbox}
+          sandbox={displayFrame.sandbox}
           allow="autoplay"
-          srcDoc={frame.srcdoc}
+          srcDoc={displayFrame.srcdoc}
           title="Study card"
         />
       ) : (
