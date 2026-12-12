@@ -560,6 +560,57 @@ test("deck counts: exhausting one deck's new limit leaves another deck's new car
   }
 })
 
+test("second card template keeps the base .card class in dark mode", async ({ request }) => {
+  const suffix = Date.now().toString(36)
+  const token = await apiLogin(request, "teacher@school1.com", "teach123")
+  const auth = { Authorization: `Bearer ${token}` }
+
+  let deckId: number | null = null
+  try {
+    // A fresh deck + a note on "Basic (and reversed)" (note type 2), which has
+    // two templates: ord 0 ("Card 1") and ord 1 ("Card 2"). `POST /notes`
+    // creates one card per template.
+    const deckRes = await request.post(`${API}/decks`, {
+      headers: auth,
+      data: { title: `Two templates ${suffix}`, description: null, parent_id: null },
+    })
+    expect(deckRes.ok(), "create deck").toBeTruthy()
+    deckId = ((await deckRes.json()) as { id: number }).id
+
+    const noteRes = await request.post(`${API}/notes`, {
+      headers: auth,
+      data: {
+        note_type_id: 2,
+        deck_id: deckId,
+        fields: { Front: `Second template ${suffix}`, Back: "answer" },
+        tags: [],
+      },
+    })
+    expect(noteRes.ok(), "create two-template note").toBeTruthy()
+    const note = (await noteRes.json()) as { cards: Array<{ id: number; template_name: string }> }
+    expect(note.cards.length, "note type 2 generates two cards").toBe(2)
+
+    const second = note.cards.find((c) => c.template_name === "Card 2")
+    expect(second, "second-template card").toBeTruthy()
+
+    // Dark mode is the case that used to lose the note type's `.card` styling:
+    // the ord-1 wrapper must carry the base class (Anki: `card card2`) and the
+    // night body must keep `card` too.
+    const frameRes = await request.get(`${API}/cards/${second!.id}/frame?side=front&night=true`, {
+      headers: auth,
+    })
+    expect(frameRes.ok(), "render second-template frame").toBeTruthy()
+    const frame = (await frameRes.json()) as { srcdoc: string }
+    expect(frame.srcdoc, "ord-1 wrapper keeps the base card class").toContain('<div class="card card2">')
+    expect(frame.srcdoc, "night body keeps the card class").toContain('<body class="card nightMode">')
+    expect(frame.srcdoc, "note-type styling injected").toContain("font-family: arial")
+  } finally {
+    if (deckId !== null) {
+      await request.delete(`${API}/decks/${deckId}?cascade=true`, { headers: auth }).catch(() => {})
+    }
+  }
+})
+
 test("preferences dialog populates from the server and saves", async ({ page }, info) => {
   const errs = track(page)
   await loginAs(page, "Teacher")
