@@ -209,15 +209,37 @@ function StudyCard({
     studyFrame.card_dark_style === cardStyle;
   const frame = frameMatches ? studyFrame : null;
 
-  // Keep the last successfully rendered frame mounted while the next side/card
-  // is fetched, so transitions don't drop to a loader (Anki keeps the current
-  // card visible until the next is ready). The placeholder then only shows on
-  // the very first load, or on an error with nothing to fall back to.
-  const lastFrameRef = useRef<StudyFrameView | null>(null);
+  // Keep the previous card visible while the next frame's images download, then
+  // swap it in. The iframe stays hidden until its document reports
+  // `anki:rendered` (sent on `load`, i.e. images loaded), so a new card never
+  // paints half-loaded (text first, images popping in afterwards). The matching
+  // canvas colour shows through meanwhile. The placeholder only appears on the
+  // very first load, or on an error with nothing to fall back to.
+  const [shownFrame, setShownFrame] = useState<StudyFrameView | null>(null);
+  const [readySrcdoc, setReadySrcdoc] = useState<string | null>(null);
+  const shownSrcdoc = shownFrame?.srcdoc ?? null;
+  const shownSrcdocRef = useRef<string | null>(shownSrcdoc);
+  shownSrcdocRef.current = shownSrcdoc;
+  const latestFrameRef = useRef<StudyFrameView | null>(frame);
+  latestFrameRef.current = frame;
+
+  const targetSrcdoc = frame?.srcdoc ?? null;
   useEffect(() => {
-    if (frame) lastFrameRef.current = frame;
-  }, [frame]);
-  const displayFrame = frame ?? (studyFrameError ? null : lastFrameRef.current);
+    if (!targetSrcdoc || targetSrcdoc === shownSrcdoc) return;
+    let cancelled = false;
+    void preloadFrameImages(targetSrcdoc).finally(() => {
+      const latest = latestFrameRef.current;
+      // Drop a stale preload if another frame superseded this one.
+      if (cancelled || !latest || latest.srcdoc !== targetSrcdoc) return;
+      setShownFrame(latest);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [targetSrcdoc, shownSrcdoc]);
+
+  const displayFrame = shownFrame;
+  const contentReady = shownSrcdoc !== null && readySrcdoc === shownSrcdoc;
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const requested = useRef<string | null>(null);
@@ -352,9 +374,13 @@ function StudyCard({
 
       switch (data.type) {
         case "anki:ready":
-        case "anki:rendered":
         case "anki:resize":
           // The iframe fills the panel, so no host-side sizing is needed.
+          break;
+        case "anki:rendered":
+          // `load` fired, so the document's images have loaded — safe to reveal
+          // (the shell hides the iframe until this arrives).
+          setReadySrcdoc(shownSrcdocRef.current);
           break;
         case "anki:error":
           // Template-script error: warn (not `console.error`, which the smoke
@@ -393,15 +419,25 @@ function StudyCard({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {displayFrame ? (
-        <iframe
-          ref={iframeRef}
-          className="w-full min-h-0 flex-1 border-none"
-          style={{ backgroundColor: cardCanvas }}
-          sandbox={displayFrame.sandbox}
-          allow="autoplay"
-          srcDoc={displayFrame.srcdoc}
-          title="Study card"
-        />
+        <div className="flex min-h-0 flex-1" style={{ backgroundColor: cardCanvas }}>
+          <iframe
+            ref={iframeRef}
+            className="w-full min-h-0 flex-1 border-none"
+            style={{
+              backgroundColor: cardCanvas,
+              // Hidden until the document has fully rendered (images loaded), so
+              // a not-yet-ready card never flashes partial content. The wrapper's
+              // matching canvas colour shows through meanwhile.
+              opacity: contentReady ? 1 : 0,
+              transition: "opacity 120ms ease-out",
+              pointerEvents: contentReady ? "auto" : "none",
+            }}
+            sandbox={displayFrame.sandbox}
+            allow="autoplay"
+            srcDoc={displayFrame.srcdoc}
+            title="Study card"
+          />
+        </div>
       ) : (
         <div
           className="flex min-h-0 flex-1 items-center justify-center p-6 text-center"
@@ -606,6 +642,53 @@ export function StudyControls({
       </Dialog>
     </div>
   );
+}
+
+// Preload a card frame's images in the host while the previous card is still
+// visible, so the swapped-in document paints fully formed. Best-effort: a
+// missing/slow image never blocks the card (errors resolve; overall timeout).
+async function preloadFrameImages(srcdoc: string): Promise<void> {
+  if (typeof DOMParser === "undefined" || typeof Image === "undefined") return;
+  try {
+    const doc = new DOMParser().parseFromString(srcdoc, "text/html");
+    const urls = new Set<string>();
+    for (const img of Array.from(doc.querySelectorAll("img[src]"))) {
+      const src = img.getAttribute("src");
+      if (src) urls.add(src);
+    }
+    // Also catch inline background-image: url(...) (common in card Styling).
+    for (const el of Array.from(doc.querySelectorAll("[style]"))) {
+      const style = el.getAttribute("style") ?? "";
+      for (const match of style.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g)) {
+        const url = match[2];
+        if (url) urls.add(url);
+      }
+    }
+    if (urls.size === 0) return;
+    const loads = Array.from(
+      urls,
+      (url) =>
+        new Promise<void>((resolve) => {
+          const image = new Image();
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          image.onload = finish;
+          image.onerror = finish;
+          image.src = url;
+          if (image.decode) void image.decode().then(finish).catch(finish);
+        }),
+    );
+    await Promise.race([
+      Promise.all(loads),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  } catch {
+    // Best-effort; never block the card on a preload failure.
+  }
 }
 
 // Pre-paint host background behind the iframe, matching the selected card's

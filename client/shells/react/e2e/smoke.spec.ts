@@ -248,6 +248,9 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await expect(cardFrame).toBeVisible({ timeout: 20_000 })
   await expect(cardFrame).toHaveAttribute("sandbox", /allow-scripts/)
   await expect(cardFrame).toHaveAttribute("srcdoc", /<html/i)
+  // The shell hides the frame until its document reports `anki:rendered`, then
+  // reveals it — assert it actually becomes visible (not stuck hidden).
+  await expect(cardFrame).toHaveCSS("opacity", "1")
   const cardBody = page.frameLocator('iframe[title="Study card"]').locator("body")
   await expect(cardBody).toContainText(/\S/)
 
