@@ -4,9 +4,10 @@
 > `StudyFrameRequested` / `StudyFrameView` carry `card_dark_style`; the server
 > normalizes it (`anki` default / `ankidroid` / `ankidroid-dark`), renders the
 > exact Anki (`#2c2c2c`/`#fcfcfc`) and AnkiDroid (`#000`/`#fff`, `#303030` dark)
-> bases, and echoes it. **Shell wiring is still pending** (preference + Appearance
-> control + pass-through + pre-paint colours + Playwright). This is a reference
-> design for the **card dark style** choice on top of the existing
+> bases, and echoes it. **Shell wiring is implemented** (preference + Appearance
+> control + pass-through + style-aware pre-paint colours + Playwright). Remaining
+> follow-ups: the optional `ankidroid-dark` UI and server-side syncing. This is a
+> reference design for the **card dark style** choice on top of the existing
 > Light/Dark/Automatic app theme. It touches `contracts`/`client/shared` (a
 > small frame-request field), `server` (the card document), and the React shell
 > (the preference + UI).

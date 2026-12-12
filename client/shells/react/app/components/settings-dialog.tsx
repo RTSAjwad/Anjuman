@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import type { Event, PreferencesView } from "shared_types/app"
 import { eventPreferencesRequested, eventPreferencesSave } from "shared_types/app"
-import { useTheme } from "../lib/theme-provider"
+import { useCardDarkStyle, useTheme } from "../lib/theme-provider"
 import { Button } from "~/components/ui/button"
 import { Input } from "~/components/ui/input"
 import { Label } from "~/components/ui/label"
@@ -36,6 +36,7 @@ function prefKey(p: PreferencesView | null | undefined): string {
 
 export function SettingsDialog({ open, onOpenChange, preferences, error, update }: Props) {
   const { theme, setTheme } = useTheme()
+  const { cardDarkStyle, setCardDarkStyle } = useCardDarkStyle()
 
   const [learnAhead, setLearnAhead] = useState("")
   const [dayStart, setDayStart] = useState("")
@@ -174,6 +175,22 @@ export function SettingsDialog({ open, onOpenChange, preferences, error, update 
                 </Button>
               ))}
             </div>
+            <Label className="text-xs text-muted-foreground">Card dark style</Label>
+            <div className="flex gap-1">
+              {(["anki", "ankidroid"] as const).map((s) => (
+                <Button
+                  key={s}
+                  variant={cardDarkStyle === s ? "default" : "outline"}
+                  size="sm"
+                  onClick={() => setCardDarkStyle(s)}
+                >
+                  {s === "anki" ? "Anki" : "AnkiDroid"}
+                </Button>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Used for cards while the app is dark.
+            </p>
           </div>
         </div>
 

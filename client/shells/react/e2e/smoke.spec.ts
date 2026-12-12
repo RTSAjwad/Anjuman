@@ -286,15 +286,35 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
 
   // Dark mode: with the theme on "Automatic" (the default), the browser's dark
   // color scheme resolves to night, the shell re-requests, and the core applies
-  // Anki's night base to the frame (`body.nightMode` + the #1f1f1f canvas).
+  // Anki's night base to the frame (`body.nightMode` + the #2c2c2c canvas).
   await expect(cardFrame).not.toHaveAttribute("srcdoc", /body\.nightMode/)
   await page.emulateMedia({ colorScheme: "dark" })
   await expect(cardFrame).toHaveAttribute("srcdoc", /body\.nightMode/)
-  await expect(cardFrame).toHaveAttribute("srcdoc", /#1f1f1f/)
+  await expect(cardFrame).toHaveAttribute("srcdoc", /#2c2c2c/)
   // The iframe's pre-paint canvas matches the card's night base, so the not-ready
   // placeholder (same colour) never flashes the app background.
-  await expect(cardFrame).toHaveCSS("background-color", "rgb(31, 31, 31)")
+  await expect(cardFrame).toHaveCSS("background-color", "rgb(44, 44, 44)")
   await shot(page, "student-study-dark")
+
+  // Card dark style: AnkiDroid uses `night_mode` and a black canvas. Switch it
+  // in Preferences and confirm the frame + pre-paint colour follow.
+  const account = page.getByRole("button", { name: /Charlie Smith/ })
+  if ((await account.count()) === 0 || !(await account.first().isVisible())) {
+    await page.getByRole("button", { name: /toggle sidebar/i }).click()
+  }
+  await account.click()
+  await page.getByRole("menuitem", { name: "Preferences" }).click()
+  const prefs = page.getByRole("dialog")
+  await expect(prefs.getByRole("heading", { name: "Preferences" })).toBeVisible()
+  await prefs.getByRole("button", { name: "AnkiDroid", exact: true }).click()
+  await page.keyboard.press("Escape")
+  await expect(prefs).toBeHidden()
+  await expect(cardFrame).toHaveAttribute(
+    "srcdoc",
+    /body\.night_mode\s*\{\s*background-color:\s*#000\b/,
+  )
+  await expect(cardFrame).toHaveCSS("background-color", "rgb(0, 0, 0)")
+  await shot(page, "student-study-ankidroid")
 
   // The Dashboard nav item is gated on can_view_dashboard (teacher/admin only).
   const target = page.getByRole("button", { name: "Dashboard", exact: true })
@@ -621,7 +641,7 @@ test("card templates match Anki's DOM classes in dark mode", async ({ request })
     expect(secondFrameRes.ok(), "render second-template frame").toBeTruthy()
     const secondFrame = (await secondFrameRes.json()) as { srcdoc: string }
     expect(secondFrame.srcdoc, "ord-1 body is card card2").toContain(
-      '<body class="card card2 nightMode">',
+      '<body class="card card2 nightMode night_mode">',
     )
     expect(secondFrame.srcdoc, "content lives in #qa").toContain('<div id="qa">')
     expect(secondFrame.srcdoc, "no .card content wrapper").not.toContain('<div class="card')
@@ -633,7 +653,7 @@ test("card templates match Anki's DOM classes in dark mode", async ({ request })
     expect(firstFrameRes.ok(), "render first-template frame").toBeTruthy()
     const firstFrame = (await firstFrameRes.json()) as { srcdoc: string }
     expect(firstFrame.srcdoc, "ord-0 body is card card1").toContain(
-      '<body class="card card1 nightMode">',
+      '<body class="card card1 nightMode night_mode">',
     )
   } finally {
     if (deckId !== null) {

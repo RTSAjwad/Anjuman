@@ -18,7 +18,7 @@ import {
 } from "shared_types/app";
 import type { Event } from "shared_types/app";
 import { cn } from "~/lib/utils";
-import { useTheme } from "~/lib/theme-provider";
+import { useCardDarkStyle, useTheme, type CardDarkStyle } from "~/lib/theme-provider";
 import { Button } from "~/components/ui/button";
 import { Badge } from "~/components/ui/badge";
 import { Input } from "~/components/ui/input";
@@ -182,12 +182,14 @@ function StudyCard({
 }) {
   const [revealed, setRevealed] = useState(false);
   const { resolvedTheme } = useTheme();
+  const { cardDarkStyle } = useCardDarkStyle();
   const isDark = resolvedTheme === "dark";
-  // Anki's canvas: matches the night base injected into the card document
-  // (`body.nightMode { background:#1f1f1f }`) and the light default. Used both
-  // behind the iframe and for the not-ready placeholder, so switching sides or
-  // cards never flashes the app background.
-  const cardCanvas = isDark ? NIGHT_MODE_CANVAS : "#ffffff";
+  // Card palette: Anki's exact dark canvas (or AnkiDroid's) in dark, white in
+  // light. The server ignores the style in light mode, so request "anki" there.
+  const cardStyle: CardDarkStyle = isDark ? cardDarkStyle : "anki";
+  // Matches the night base injected into the card document, used both behind the
+  // iframe and for the not-ready placeholder so transitions never flash.
+  const cardCanvas = canvasColor(isDark, cardStyle);
 
   const intervals = useMemo(() => card.predicted_interval ?? new Map(), [card.predicted_interval]);
   const intervalFor = (r: number): string => {
@@ -196,14 +198,15 @@ function StudyCard({
   };
 
   const side = revealed ? "back" : "front";
-  const requestKey = `${card.card_id}:${side}:${isDark ? "dark" : "light"}`;
+  const requestKey = `${card.card_id}:${side}:${isDark ? "dark" : "light"}:${cardStyle}`;
   // The core tags each frame with its request, so a late response for a
-  // previous side/card/theme can be dropped instead of briefly painted.
+  // previous side/card/theme/style can be dropped instead of briefly painted.
   const frameMatches =
     studyFrame !== null &&
     studyFrame.card_id === card.card_id &&
     studyFrame.side === side &&
-    studyFrame.night === isDark;
+    studyFrame.night === isDark &&
+    studyFrame.card_dark_style === cardStyle;
   const frame = frameMatches ? studyFrame : null;
 
   // Keep the last successfully rendered frame mounted while the next side/card
@@ -317,16 +320,16 @@ function StudyCard({
     if (frameMatches) inFlight.current = null;
   }, [frameMatches]);
 
-  // Ask the core for the current (card, side, theme) document. Re-request when
-  // any of those change, or when the core clears the frame (card advance /
-  // StudyStarted) between requests.
+  // Ask the core for the current (card, side, theme, card style) document.
+  // Re-request when any of those change, or when the core clears the frame
+  // (card advance / StudyStarted) between requests.
   useEffect(() => {
     if (frameMatches && requested.current === requestKey) return;
     if (inFlight.current === requestKey) return;
     requested.current = requestKey;
     inFlight.current = requestKey;
-    update(eventStudyFrameRequested(card.card_id, side, isDark));
-  }, [frameMatches, requestKey, card.card_id, side, isDark, update]);
+    update(eventStudyFrameRequested(card.card_id, side, isDark, cardStyle));
+  }, [frameMatches, requestKey, card.card_id, side, isDark, cardStyle, update]);
 
   // Narrow host-side bridge for the sandbox. The frame has an opaque origin, so
   // validate the sender via `event.source` rather than `event.origin`.
@@ -605,9 +608,13 @@ export function StudyControls({
   );
 }
 
-// Pre-paint host background behind the iframe, matching Anki's night canvas so
-// there's no flash before the core-provided document paints.
-const NIGHT_MODE_CANVAS = "#1f1f1f";
+// Pre-paint host background behind the iframe, matching the selected card's
+// canvas so there's no flash before the core-provided document paints.
+// (Anki: #2c2c2c; AnkiDroid: #000.)
+function canvasColor(isDark: boolean, style: CardDarkStyle): string {
+  if (!isDark) return "#ffffff";
+  return style === "ankidroid" ? "#000000" : "#2c2c2c";
+}
 
 // Anki interval-unit notation: <1m → "Ns", minutes, hours, days, months, years.
 export function formatInterval(seconds: bigint): string {
