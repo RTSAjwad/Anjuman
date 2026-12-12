@@ -235,14 +235,50 @@ pub fn shim_js() -> &'static str {
 })();"#
 }
 
+/// The card dark style (night palette + body classes). Light rendering ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CardDarkStyle {
+    /// Anki desktop + AnkiMobile: `nightMode night_mode`, canvas `#2c2c2c`.
+    #[default]
+    Anki,
+    /// AnkiDroid night: `night_mode nightMode`, canvas `#000`.
+    AnkiDroid,
+    /// AnkiDroid "Dark" theme: additionally `ankidroid_dark_mode`, canvas `#303030`.
+    AnkiDroidDark,
+}
+
+impl CardDarkStyle {
+    /// Normalize a query value: `"ankidroid"` / `"ankidroid-dark"` select those
+    /// styles; anything else (including missing) is [`CardDarkStyle::Anki`].
+    #[must_use]
+    pub fn from_query(value: Option<&str>) -> Self {
+        match value {
+            Some("ankidroid") => Self::AnkiDroid,
+            Some("ankidroid-dark") => Self::AnkiDroidDark,
+            _ => Self::Anki,
+        }
+    }
+
+    /// The canonical style string, echoed on [`anjuman_contracts::study::CardFrame`].
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Anki => "anki",
+            Self::AnkiDroid => "ankidroid",
+            Self::AnkiDroidDark => "ankidroid-dark",
+        }
+    }
+}
+
 /// Options for [`build_card_document`].
 #[derive(Debug, Clone, Default)]
 pub struct SandboxOptions {
     /// Absolute origin serving media (`""` = only `data:`/`blob:`).
     pub media_origin: String,
-    /// Emit Anki's night-mode class on `<body>` (`nightMode`), for note-type CSS
-    /// that scopes overrides under `.nightMode`.
+    /// Emit night-mode styling (`.nightMode`/`.night_mode` on `<body>`).
     pub night_mode: bool,
+    /// The night-mode palette/className set to use when `night_mode` is true.
+    pub card_dark_style: CardDarkStyle,
     /// `original_name -> absolute media URL`. Injected into the document so the
     /// shim can resolve `pycmd("play:<name>")` internally.
     pub media: std::collections::HashMap<String, String>,
@@ -262,19 +298,29 @@ pub struct SandboxOptions {
 /// Assemble a self-contained sandboxed card document for one rendered side.
 ///
 /// The CSP `<meta>` is the **first** element in `<head>`; the note-type styling
-/// and the shim are injected; the rendered side (already wrapped in `.card` by
-/// the renderer) follows. Feed the result to an iframe with
+/// and the shim are injected; the unwrapped rendered side is placed in
+/// `<div id="qa">` (Anki's content root). Feed the result to an iframe with
 /// [`iframe_sandbox_attr`] and no `allow-same-origin`.
-/// Anki's default night-mode base, injected **after** the note-type styling when
-/// `night_mode` is set. The `body.nightMode` (specificity 0,1,1) rule beats an
-/// author's plain `.card { background:white; color:black }` (0,1,0); the
-/// `body.nightMode.card` (0,2,1) variant additionally beats `.card.cardN`
-/// (0,2,0). Only LaTeX and drawings are inverted — never arbitrary images.
-const NIGHT_MODE_BASE: &str = "\
-body.nightMode { background-color: #1f1f1f; color: #e5e5e5; }\n\
-body.nightMode.card { background-color: #1f1f1f; color: #e5e5e5; }\n\
+///
+/// Anki desktop/AnkiMobile night base (canvas `#2c2c2c`, fg `#fcfcfc`). Injected
+/// **after** the note-type styling so `.card.nightMode` author overrides still
+/// win; `:root` defines Anki's `--canvas`/`--fg` variables. Only LaTeX and
+/// drawings are inverted — never arbitrary images.
+const NIGHT_MODE_ANKI: &str = "\
+:root { --canvas: #2c2c2c; --fg: #fcfcfc; }\n\
+body.nightMode { background-color: var(--canvas); color: var(--fg); }\n\
 .nightMode .latex { filter: invert(100%); }\n\
 .nightMode img.drawing { filter: invert(1) hue-rotate(180deg); }\n";
+
+/// AnkiDroid night base (black canvas, white foreground).
+const NIGHT_MODE_ANKIDROID: &str = "\
+body.night_mode { background-color: #000; color: #fff; }\n\
+.nightMode .latex { filter: invert(100%); }\n\
+.night_mode .replay-button svg { fill: #fff; }\n";
+
+/// AnkiDroid "Dark" theme extra (canvas `#303030`).
+const NIGHT_MODE_ANKIDROID_DARK_EXTRA: &str = "\
+body.ankidroid_dark_mode { background-color: #303030; }\n";
 
 /// Anki-style replay control for a `[sound:]` tag: a round speaker button. The
 /// icon is inline SVG (so it needs no external asset and no network).
@@ -297,16 +343,29 @@ const AUDIO_NIGHT: &str = "\
 #[must_use]
 pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOptions) -> String {
     let csp = csp(&opts.media_origin);
-    // Anki puts `card card{N}` (1-based) on `<body>` (plus `nightMode` in night
-    // mode) and renders the side inside `<div id="qa">`, with no `.card` wrapper
-    // around the content.
+    // `<body>` carries `card card{N}` plus night-mode classes on `<body>`; the
+    // side lives in `<div id="qa">` (no `.card` wrapper). The night class set and
+    // base palette depend on the requested dark style; the style is ignored in
+    // light mode.
     let card_class = format!("card card{}", opts.card_ord + 1);
-    let body_class = if opts.night_mode {
-        format!("{card_class} nightMode")
+    let (body_class, night_base) = if !opts.night_mode {
+        (card_class, String::new())
     } else {
-        card_class
+        match opts.card_dark_style {
+            CardDarkStyle::Anki => (
+                format!("{card_class} nightMode night_mode"),
+                NIGHT_MODE_ANKI.to_string(),
+            ),
+            CardDarkStyle::AnkiDroid => (
+                format!("{card_class} night_mode nightMode"),
+                NIGHT_MODE_ANKIDROID.to_string(),
+            ),
+            CardDarkStyle::AnkiDroidDark => (
+                format!("{card_class} night_mode nightMode ankidroid_dark_mode"),
+                format!("{NIGHT_MODE_ANKIDROID}{NIGHT_MODE_ANKIDROID_DARK_EXTRA}"),
+            ),
+        }
     };
-    let night_base = if opts.night_mode { NIGHT_MODE_BASE } else { "" };
     let audio_night = if opts.night_mode { AUDIO_NIGHT } else { "" };
     let shim = shim_js();
     // The media map is data; escape `<` so a crafted name cannot break out of
@@ -410,6 +469,7 @@ mod tests {
             &SandboxOptions {
                 media_origin: "https://media.example".to_string(),
                 night_mode: true,
+                card_dark_style: CardDarkStyle::Anki,
                 media: Default::default(),
                 autoplay_audio: false,
                 card_ord: 1,
@@ -421,7 +481,8 @@ mod tests {
         let script_pos = doc.find("<script>").expect("shim script present");
         assert!(csp_pos < script_pos, "CSP must precede any script");
         assert!(doc.contains(".card { color: red; }"));
-        assert!(doc.contains("<body class=\"card card2 nightMode\">"));
+        assert!(doc.contains(":root { --canvas: #2c2c2c; --fg: #fcfcfc; }"));
+        assert!(doc.contains("<body class=\"card card2 nightMode night_mode\">"));
         assert!(doc.contains("<div id=\"qa\">hello <img src=\"/media/1\"></div>"));
         assert!(doc.contains("nightMode"));
         // The rendered side is embedded verbatim inside #qa.
@@ -452,6 +513,7 @@ mod tests {
             &SandboxOptions {
                 media_origin: "https://m.example".to_string(),
                 night_mode: false,
+                card_dark_style: CardDarkStyle::Anki,
                 media,
                 autoplay_audio: true,
                 card_ord: 0,
@@ -478,6 +540,7 @@ mod tests {
             &SandboxOptions {
                 media_origin: String::new(),
                 night_mode: false,
+                card_dark_style: CardDarkStyle::Anki,
                 media,
                 autoplay_audio: false,
                 card_ord: 0,
@@ -497,6 +560,7 @@ mod tests {
             &SandboxOptions {
                 media_origin: String::new(),
                 night_mode: true,
+                card_dark_style: CardDarkStyle::Anki,
                 media: Default::default(),
                 autoplay_audio: false,
                 card_ord: 0,
@@ -504,8 +568,8 @@ mod tests {
             },
         );
         assert!(night.contains("body.nightMode"), "night base present");
-        assert!(night.contains("#1f1f1f"), "night canvas");
-        assert!(night.contains("#e5e5e5"), "night foreground");
+        assert!(night.contains("#2c2c2c"), "night canvas");
+        assert!(night.contains("#fcfcfc"), "night foreground");
         assert!(night.contains(".latex"), "latex inversion");
         assert!(night.contains("img.drawing"), "drawing inversion");
         // Injected after the note-type styling so it can override it.
@@ -519,7 +583,85 @@ mod tests {
             &SandboxOptions::default(),
         );
         assert!(!light.contains("body.nightMode"), "no night base in light doc");
-        assert!(!light.contains("#1f1f1f"));
+        assert!(!light.contains("#2c2c2c"));
+    }
+
+    #[test]
+    fn anki_dark_style_uses_exact_anki_tokens() {
+        let doc = build_card_document(
+            "x",
+            "",
+            &SandboxOptions {
+                night_mode: true,
+                card_dark_style: CardDarkStyle::Anki,
+                ..SandboxOptions::default()
+            },
+        );
+        assert!(doc.contains("<body class=\"card card1 nightMode night_mode\">"), "{doc}");
+        assert!(doc.contains("--canvas: #2c2c2c"), "{doc}");
+        assert!(doc.contains("--fg: #fcfcfc"), "{doc}");
+    }
+
+    #[test]
+    fn ankidroid_dark_style_uses_black_canvas() {
+        let doc = build_card_document(
+            "x",
+            "",
+            &SandboxOptions {
+                night_mode: true,
+                card_dark_style: CardDarkStyle::AnkiDroid,
+                ..SandboxOptions::default()
+            },
+        );
+        assert!(doc.contains("<body class=\"card card1 night_mode nightMode\">"), "{doc}");
+        assert!(doc.contains("body.night_mode { background-color: #000; color: #fff; }"), "{doc}");
+        assert!(doc.contains(".night_mode .replay-button svg { fill: #fff; }"), "{doc}");
+        assert!(!doc.contains("--canvas: #2c2c2c"), "no Anki canvas base: {doc}");
+    }
+
+    #[test]
+    fn ankidroid_dark_variant_adds_class_and_303030() {
+        let doc = build_card_document(
+            "x",
+            "",
+            &SandboxOptions {
+                night_mode: true,
+                card_dark_style: CardDarkStyle::AnkiDroidDark,
+                ..SandboxOptions::default()
+            },
+        );
+        assert!(
+            doc.contains("<body class=\"card card1 night_mode nightMode ankidroid_dark_mode\">"),
+            "{doc}"
+        );
+        assert!(doc.contains("body.ankidroid_dark_mode { background-color: #303030; }"), "{doc}");
+    }
+
+    #[test]
+    fn unknown_dark_style_defaults_to_anki() {
+        assert_eq!(CardDarkStyle::from_query(None), CardDarkStyle::Anki);
+        assert_eq!(CardDarkStyle::from_query(Some("bogus")), CardDarkStyle::Anki);
+        assert_eq!(CardDarkStyle::from_query(Some("ankidroid")), CardDarkStyle::AnkiDroid);
+        assert_eq!(
+            CardDarkStyle::from_query(Some("ankidroid-dark")),
+            CardDarkStyle::AnkiDroidDark
+        );
+    }
+
+    #[test]
+    fn light_mode_ignores_the_dark_style() {
+        let doc = build_card_document(
+            "x",
+            "",
+            &SandboxOptions {
+                night_mode: false,
+                card_dark_style: CardDarkStyle::AnkiDroid,
+                ..SandboxOptions::default()
+            },
+        );
+        assert!(doc.contains("<body class=\"card card1\">"), "{doc}");
+        assert!(!doc.contains("nightMode"), "{doc}");
+        assert!(!doc.contains("#000"), "{doc}");
     }
 
     #[test]
@@ -539,7 +681,7 @@ mod tests {
             },
         );
         assert!(
-            night.contains("<body class=\"card card2 nightMode\">"),
+            night.contains("<body class=\"card card2 nightMode night_mode\">"),
             "{night}"
         );
         assert!(night.contains("<div id=\"qa\">hello</div>"), "{night}");

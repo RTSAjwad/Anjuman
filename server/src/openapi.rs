@@ -813,7 +813,8 @@ fn deck_study_advance() {}
     params(
         ("card_id" = i64, Path, description = "Card id"),
         ("side" = Option<String>, Query, description = "front (default) or back"),
-        ("night" = Option<bool>, Query, description = "Emit Anki night-mode styling")
+        ("night" = Option<bool>, Query, description = "Emit night-mode styling"),
+        ("card_dark_style" = Option<String>, Query, description = "Night palette: anki (default), ankidroid, or ankidroid-dark; ignored in light mode")
     ),
     responses(
         (status = 200, description = "Self-contained sandboxed card document + sandbox attr", body = CardFrame),

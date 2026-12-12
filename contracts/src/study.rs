@@ -100,4 +100,8 @@ pub struct CardFrame {
     pub side: String,
     /// Whether night-mode styling was applied.
     pub night: bool,
+    /// The normalized card dark style the server actually used
+    /// (`"anki"`, `"ankidroid"`, or `"ankidroid-dark"`). Echoed so the shell
+    /// can confirm/reject a stale frame and keep its pre-paint colour in sync.
+    pub card_dark_style: String,
 }

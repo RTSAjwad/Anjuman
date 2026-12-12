@@ -202,9 +202,9 @@ pub struct Model {
     pub study_frame: Option<CardFrame>,
     /// A human-readable error from the last card-frame request, if any.
     pub study_frame_error: Option<String>,
-    /// The `(card_id, side, night)` of the most recent frame request, so a late
-    /// response for a since-superseded request can be dropped.
-    pub pending_frame: Option<(i64, String, bool)>,
+    /// The `(card_id, side, night, card_dark_style)` of the most recent frame
+    /// request, so a late response for a since-superseded request can be dropped.
+    pub pending_frame: Option<(i64, String, bool, String)>,
     /// The selected deck's scheduling preset (from `GET /deck-options/{id}`),
     /// once fetched.
     pub deck_options: Option<DeckOptions>,
@@ -448,13 +448,16 @@ pub enum Event {
     StartStudy,
     /// Request a server-built, sandboxed HTML document for one side of a card
     /// (`GET /cards/{id}/frame`). `side` is `"front"` or `"back"`; `night`
-    /// selects Anki night-mode styling. The shell renders it as an `<iframe
+    /// selects night-mode styling and `card_dark_style` chooses its palette
+    /// (`"anki"`, `"ankidroid"`, `"ankidroid-dark"`; unknown → `"anki"`). The
+    /// shell renders it as an `<iframe
     /// sandbox={view.study_frame.sandbox} srcdoc={view.study_frame.srcdoc}>` and
     /// hosts the `anki:*` / `pycmd` bridge.
     StudyFrameRequested {
         card_id: i64,
         side: String,
         night: bool,
+        card_dark_style: String,
     },
     /// Completion of [`Event::StudyFrameRequested`] (core-local).
     #[serde(skip)]
@@ -1791,6 +1794,9 @@ pub struct StudyFrameView {
     pub side: String,
     /// Whether night-mode styling was applied.
     pub night: bool,
+    /// The normalized card dark style the server used (`"anki"`,
+    /// `"ankidroid"`, `"ankidroid-dark"`).
+    pub card_dark_style: String,
 }
 
 impl From<&CardFrame> for StudyFrameView {
@@ -1801,6 +1807,7 @@ impl From<&CardFrame> for StudyFrameView {
             card_id: f.card_id,
             side: f.side.clone(),
             night: f.night,
+            card_dark_style: f.card_dark_style.clone(),
         }
     }
 }
@@ -5294,6 +5301,7 @@ impl crux_core::App for Anjuman {
                 card_id,
                 side,
                 night,
+                card_dark_style,
             } => {
                 let token = match &model.auth {
                     Auth::Authenticated { token, .. } => token.clone(),
@@ -5302,9 +5310,20 @@ impl crux_core::App for Anjuman {
                 model.study_frame_error = None;
                 // Constrain to the two known sides (no query injection).
                 let side = if side == "back" { "back" } else { "front" };
-                model.pending_frame = Some((card_id, side.to_string(), night));
+                // Constrain to the known dark styles; unknown/empty → Anki.
+                let card_dark_style = match card_dark_style.as_str() {
+                    "ankidroid" => "ankidroid",
+                    "ankidroid-dark" => "ankidroid-dark",
+                    _ => "anki",
+                };
+                model.pending_frame = Some((
+                    card_id,
+                    side.to_string(),
+                    night,
+                    card_dark_style.to_string(),
+                ));
                 Http::get(format!(
-                    "{API_URL}/cards/{card_id}/frame?side={side}&night={night}"
+                    "{API_URL}/cards/{card_id}/frame?side={side}&night={night}&card_dark_style={card_dark_style}"
                 ))
                 .header("authorization", format!("Bearer {token}"))
                 .expect_json()
@@ -5315,11 +5334,16 @@ impl crux_core::App for Anjuman {
             Event::StudyFrameDone(Ok(mut response)) => {
                 let frame = response.take_body().expect("frame has a body");
                 // Drop a late response for a since-superseded request (fast
-                // reveal / theme toggle): only accept the current key.
+                // reveal / theme / card-style toggle): only accept the current key.
                 let current = model
                     .pending_frame
                     .as_ref()
-                    .map(|(c, s, n)| *c == frame.card_id && s == &frame.side && *n == frame.night)
+                    .map(|(c, s, n, st)| {
+                        *c == frame.card_id
+                            && s == &frame.side
+                            && *n == frame.night
+                            && st == &frame.card_dark_style
+                    })
                     .unwrap_or(false);
                 if current {
                     model.study_frame = Some(frame);
@@ -8360,7 +8384,8 @@ mod tests {
         );
     }
 
-    /// `StudyFrameRequested` GETs the server-built frame for the given side/night.
+    /// `StudyFrameRequested` GETs the server-built frame for the given
+    /// side/night/dark-style.
     #[test]
     fn study_frame_requested_emits_get() {
         let mut model = authenticated_model();
@@ -8369,6 +8394,7 @@ mod tests {
                 card_id: 42,
                 side: "back".to_string(),
                 night: true,
+                card_dark_style: "ankidroid".to_string(),
             },
             &mut model,
         );
@@ -8377,7 +8403,7 @@ mod tests {
                 assert_eq!(req.operation.method.as_str(), "GET");
                 assert_eq!(
                     req.operation.url.as_str(),
-                    "http://127.0.0.1:3000/cards/42/frame?side=back&night=true"
+                    "http://127.0.0.1:3000/cards/42/frame?side=back&night=true&card_dark_style=ankidroid"
                 );
                 let auth = req
                     .operation
@@ -8391,7 +8417,8 @@ mod tests {
         }
     }
 
-    /// An unknown side is coerced to `front` (no query injection).
+    /// An unknown side is coerced to `front` (no query injection), and an empty
+    /// dark style defaults to `anki`.
     #[test]
     fn study_frame_requested_coerces_unknown_side() {
         let mut model = authenticated_model();
@@ -8400,6 +8427,7 @@ mod tests {
                 card_id: 7,
                 side: "back&x=y".to_string(),
                 night: false,
+                card_dark_style: String::new(),
             },
             &mut model,
         );
@@ -8407,7 +8435,31 @@ mod tests {
             [Effect::Http(req)] => {
                 assert_eq!(
                     req.operation.url.as_str(),
-                    "http://127.0.0.1:3000/cards/7/frame?side=front&night=false"
+                    "http://127.0.0.1:3000/cards/7/frame?side=front&night=false&card_dark_style=anki"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+    }
+
+    /// An unrecognized dark style is coerced to `anki` (no query injection).
+    #[test]
+    fn study_frame_requested_defaults_unknown_style_to_anki() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::StudyFrameRequested {
+                card_id: 9,
+                side: "front".to_string(),
+                night: true,
+                card_dark_style: "bogus&x=1".to_string(),
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/cards/9/frame?side=front&night=true&card_dark_style=anki"
                 );
             }
             other => panic!("expected one Http effect, got {other:?}"),
@@ -8424,6 +8476,7 @@ mod tests {
                 card_id: 42,
                 side: "back".to_string(),
                 night: true,
+                card_dark_style: "ankidroid".to_string(),
             },
             &mut model,
         );
@@ -8433,6 +8486,7 @@ mod tests {
             card_id: 42,
             side: "back".to_string(),
             night: true,
+            card_dark_style: "ankidroid".to_string(),
         };
         let app = Anjuman::default();
         let response = ResponseBuilder::ok().body(frame).build();
@@ -8445,28 +8499,31 @@ mod tests {
         assert_eq!(vf.card_id, 42);
         assert_eq!(vf.side, "back");
         assert!(vf.night);
+        assert_eq!(vf.card_dark_style, "ankidroid");
     }
 
     /// A late response for a superseded request is dropped (identity key).
     #[test]
     fn study_frame_done_drops_stale_response() {
         let mut model = authenticated_model();
-        // Pending request is (42, front, false)…
+        // Pending request is (42, front, false, anki)…
         let _ = update(
             Event::StudyFrameRequested {
                 card_id: 42,
                 side: "front".to_string(),
                 night: false,
+                card_dark_style: "anki".to_string(),
             },
             &mut model,
         );
-        // …but a response for (42, back, true) arrives (fast reveal/theme toggle).
+        // …but a response for (42, back, true, anki) arrives (fast reveal toggle).
         let stale = CardFrame {
             srcdoc: "<html>back</html>".to_string(),
             sandbox: "allow-scripts".to_string(),
             card_id: 42,
             side: "back".to_string(),
             night: true,
+            card_dark_style: "anki".to_string(),
         };
         let app = Anjuman::default();
         let response = ResponseBuilder::ok().body(stale).build();
@@ -8475,6 +8532,38 @@ mod tests {
         assert!(
             model.study_frame.is_none(),
             "a stale frame must not be shown"
+        );
+    }
+
+    /// A response for the same card/side/night but a *different* card dark style
+    /// is stale (the user switched style); it is dropped.
+    #[test]
+    fn study_frame_done_drops_stale_style() {
+        let mut model = authenticated_model();
+        let _ = update(
+            Event::StudyFrameRequested {
+                card_id: 42,
+                side: "back".to_string(),
+                night: true,
+                card_dark_style: "anki".to_string(),
+            },
+            &mut model,
+        );
+        let stale = CardFrame {
+            srcdoc: "<html>ankidroid back</html>".to_string(),
+            sandbox: "allow-scripts".to_string(),
+            card_id: 42,
+            side: "back".to_string(),
+            night: true,
+            card_dark_style: "ankidroid".to_string(),
+        };
+        let app = Anjuman::default();
+        let response = ResponseBuilder::ok().body(stale).build();
+        let _ = app.update(Event::StudyFrameDone(Ok(response)), &mut model);
+
+        assert!(
+            model.study_frame.is_none(),
+            "a frame with a superseded style must not be shown"
         );
     }
 
@@ -8487,6 +8576,7 @@ mod tests {
                 card_id: 1,
                 side: "front".to_string(),
                 night: false,
+                card_dark_style: "anki".to_string(),
             },
             &mut model,
         );
@@ -8507,6 +8597,7 @@ mod tests {
             card_id: 42,
             side: "front".to_string(),
             night: false,
+            card_dark_style: "anki".to_string(),
         });
 
         let advance = study_advance(Some(study_card(43)));

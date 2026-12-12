@@ -244,8 +244,8 @@ async fn later_template_keeps_base_card_class_in_night_frame() {
         frame.srcdoc
     );
     assert!(
-        frame.srcdoc.contains("<body class=\"card card2 nightMode\">"),
-        "ord-1 body must carry card card2: {}",
+        frame.srcdoc.contains("<body class=\"card card2 nightMode night_mode\">"),
+        "ord-1 body must carry card card2 + night classes: {}",
         frame.srcdoc
     );
     assert!(
@@ -442,4 +442,86 @@ async fn back_replay_concatenates_question_then_answer_audio() {
             .contains("window.__anjumanReplay = [\"q.mp3\",\"a.mp3\"]"),
         "back replay = question then answer audio"
     );
+}
+
+#[tokio::test]
+async fn frame_echoes_and_applies_card_dark_style() {
+    let _guard = common::db_guard().await;
+    let app = common::TestApp::new().await;
+    let (student_id, token) = common::create_user(&app, common::UserRole::Student).await;
+    let card_id = common::seed_studiable_card(&app, student_id, "review", 0, 5, 0).await;
+
+    // Default (no param) → Anki tokens.
+    let (status, frame) = get_frame(&app, card_id, "side=front&night=true", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    let frame = frame.expect("frame");
+    assert_eq!(frame.card_dark_style, "anki");
+    assert!(
+        frame
+            .srcdoc
+            .contains("<body class=\"card card1 nightMode night_mode\">"),
+        "{}",
+        frame.srcdoc
+    );
+    assert!(frame.srcdoc.contains("--canvas: #2c2c2c"), "{}", frame.srcdoc);
+
+    // AnkiDroid (black canvas).
+    let (status, frame) = get_frame(
+        &app,
+        card_id,
+        "side=front&night=true&card_dark_style=ankidroid",
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let frame = frame.expect("frame");
+    assert_eq!(frame.card_dark_style, "ankidroid");
+    assert!(
+        frame
+            .srcdoc
+            .contains("<body class=\"card card1 night_mode nightMode\">"),
+        "{}",
+        frame.srcdoc
+    );
+    assert!(frame.srcdoc.contains("background-color: #000"), "{}", frame.srcdoc);
+
+    // AnkiDroid Dark.
+    let (_status, frame) = get_frame(
+        &app,
+        card_id,
+        "side=front&night=true&card_dark_style=ankidroid-dark",
+        &token,
+    )
+    .await;
+    let frame = frame.expect("frame");
+    assert_eq!(frame.card_dark_style, "ankidroid-dark");
+    assert!(frame.srcdoc.contains("ankidroid_dark_mode"), "{}", frame.srcdoc);
+    assert!(frame.srcdoc.contains("#303030"), "{}", frame.srcdoc);
+
+    // Unknown → anki.
+    let (_status, frame) = get_frame(
+        &app,
+        card_id,
+        "side=front&night=true&card_dark_style=bogus",
+        &token,
+    )
+    .await;
+    assert_eq!(frame.expect("frame").card_dark_style, "anki");
+
+    // Light mode ignores the style (still echoed, but no night classes/base).
+    let (_status, frame) = get_frame(
+        &app,
+        card_id,
+        "side=front&night=false&card_dark_style=ankidroid",
+        &token,
+    )
+    .await;
+    let frame = frame.expect("frame");
+    assert_eq!(frame.card_dark_style, "ankidroid");
+    assert!(
+        frame.srcdoc.contains("<body class=\"card card1\">"),
+        "{}",
+        frame.srcdoc
+    );
+    assert!(!frame.srcdoc.contains("nightMode"), "{}", frame.srcdoc);
 }

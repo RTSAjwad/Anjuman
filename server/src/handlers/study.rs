@@ -1422,8 +1422,11 @@ async fn deck_advance(
 pub struct CardFrameQuery {
     /// `"front"` (default) or `"back"`.
     pub side: Option<String>,
-    /// Emit Anki night-mode styling (`nightMode` on `<body>`).
+    /// Emit night-mode styling (`nightMode`/`night_mode` on `<body>`).
     pub night: Option<bool>,
+    /// Card dark-style palette: `"anki"` (default), `"ankidroid"`, or
+    /// `"ankidroid-dark"`. Unknown/missing → `anki`; ignored in light mode.
+    pub card_dark_style: Option<String>,
 }
 
 /// Derive the public origin (`scheme://host`) from the request for absolute
@@ -1579,6 +1582,7 @@ pub async fn card_frame(
     let back = matches!(query.side.as_deref(), Some("back"));
     let side = if back { "back" } else { "front" };
     let night = query.night.unwrap_or(false);
+    let card_dark_style = crate::sandbox::CardDarkStyle::from_query(query.card_dark_style.as_deref());
     let (rendered, card_ord, styling, media, front_sounds, back_sounds) = render_card_side(
         &state.db,
         claims.school_id,
@@ -1618,6 +1622,7 @@ pub async fn card_frame(
     let opts = crate::sandbox::SandboxOptions {
         media_origin,
         night_mode: night,
+        card_dark_style,
         media,
         autoplay_audio,
         card_ord,
@@ -1630,5 +1635,6 @@ pub async fn card_frame(
         card_id,
         side: side.to_string(),
         night,
+        card_dark_style: card_dark_style.as_str().to_string(),
     }))
 }

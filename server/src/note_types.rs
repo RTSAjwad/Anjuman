@@ -879,8 +879,8 @@ mod tests {
         );
         assert!(doc.contains(".card { color: red; }"), "styling injected: {doc}");
         assert!(
-            doc.contains("<body class=\"card card2 nightMode\">"),
-            "body carries card card2: {doc}"
+            doc.contains("<body class=\"card card2 nightMode night_mode\">"),
+            "body carries card card2 + night classes: {doc}"
         );
         assert!(doc.contains("<div id=\"qa\">hola</div>"), "content root: {doc}");
         assert!(!doc.contains("<div class=\"card "), "no inner .card wrapper: {doc}");
