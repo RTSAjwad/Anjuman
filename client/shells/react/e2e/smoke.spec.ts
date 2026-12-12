@@ -283,6 +283,9 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await page.emulateMedia({ colorScheme: "dark" })
   await expect(cardFrame).toHaveAttribute("srcdoc", /body\.nightMode/)
   await expect(cardFrame).toHaveAttribute("srcdoc", /#1f1f1f/)
+  // The iframe's pre-paint canvas matches the card's night base, so the not-ready
+  // placeholder (same colour) never flashes the app background.
+  await expect(cardFrame).toHaveCSS("background-color", "rgb(31, 31, 31)")
   await shot(page, "student-study-dark")
 
   // The Dashboard nav item is gated on can_view_dashboard (teacher/admin only).

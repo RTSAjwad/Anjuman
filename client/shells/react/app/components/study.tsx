@@ -183,6 +183,11 @@ function StudyCard({
   const [revealed, setRevealed] = useState(false);
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === "dark";
+  // Anki's canvas: matches the night base injected into the card document
+  // (`body.nightMode { background:#1f1f1f }`) and the light default. Used both
+  // behind the iframe and for the not-ready placeholder, so switching sides or
+  // cards never flashes the app background.
+  const cardCanvas = isDark ? NIGHT_MODE_CANVAS : "#ffffff";
 
   const intervals = useMemo(() => card.predicted_interval ?? new Map(), [card.predicted_interval]);
   const intervalFor = (r: number): string => {
@@ -378,14 +383,17 @@ function StudyCard({
         <iframe
           ref={iframeRef}
           className="w-full min-h-0 flex-1 border-none"
-          style={{ backgroundColor: isDark ? NIGHT_MODE_CANVAS : "#ffffff" }}
+          style={{ backgroundColor: cardCanvas }}
           sandbox={frame.sandbox}
           allow="autoplay"
           srcDoc={frame.srcdoc}
           title="Study card"
         />
       ) : (
-        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center">
+        <div
+          className="flex min-h-0 flex-1 items-center justify-center p-6 text-center"
+          style={{ backgroundColor: cardCanvas }}
+        >
           {studyFrameError ? (
             <p className="text-sm text-destructive">{studyFrameError}</p>
           ) : (
