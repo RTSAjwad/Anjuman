@@ -389,14 +389,15 @@ function StudyCard({
 
       switch (data.type) {
         case "anki:rendered":
-          // The freshly loaded frame is fully painted; show it and drop the old
-          // one atomically — no blank gap, no fade.
+          // The incoming frame is fully painted (shim waits for decode + fonts +
+          // a paint). Bring it to the front; keep the previous frame mounted
+          // underneath for a moment so there is never an empty/blank frame, then
+          // drop it. No fade.
           if (!layer.shown) {
-            setLayers((prev) => {
-              const pending = prev.find((l) => l.id === id && !l.shown);
-              if (!pending) return prev;
-              return [{ ...pending, shown: true }];
-            });
+            setLayers((prev) => prev.map((l) => ({ ...l, shown: l.id === id })));
+            window.setTimeout(() => {
+              setLayers((prev) => prev.filter((l) => l.id === id));
+            }, 250);
           }
           break;
         case "anki:ready":
@@ -440,7 +441,11 @@ function StudyCard({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {layers.length > 0 ? (
-        <div className="relative flex min-h-0 flex-1" style={{ backgroundColor: cardCanvas }}>
+        <div
+          data-slot="study-card-host"
+          className="relative flex min-h-0 flex-1"
+          style={{ backgroundColor: cardCanvas }}
+        >
           {layers.map((layer) => (
             <iframe
               key={layer.id}
@@ -450,12 +455,10 @@ function StudyCard({
               }}
               className="absolute inset-0 h-full w-full border-none"
               style={{
-                backgroundColor: cardCanvas,
-                // The loading frame is transparent and on top so it paints and
-                // decodes in place; on `anki:rendered` it becomes the visible
-                // frame in the same commit the old one is dropped.
-                opacity: layer.shown ? 1 : 0,
-                zIndex: layer.shown ? 1 : 2,
+                // The shown frame is on top; the incoming frame renders underneath
+                // (fully visible to the browser, so it decodes and paints) and is
+                // promoted to the top on `anki:rendered`. No opacity/cover hack.
+                zIndex: layer.shown ? 2 : 1,
                 pointerEvents: layer.shown ? "auto" : "none",
               }}
               sandbox={layer.frame.sandbox}
@@ -464,6 +467,16 @@ function StudyCard({
               title={layer.shown ? "Study card" : "Study card (loading)"}
             />
           ))}
+          {layers.every((l) => !l.shown) && (
+            // First load only (nothing shown yet): cover the loading frame with
+            // the matching canvas so partial content never shows.
+            <div
+              data-slot="study-card-cover"
+              className="absolute inset-0 z-[3]"
+              style={{ backgroundColor: cardCanvas }}
+              aria-hidden="true"
+            />
+          )}
         </div>
       ) : (
         <div

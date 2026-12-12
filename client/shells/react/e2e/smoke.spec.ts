@@ -245,6 +245,9 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await page.getByRole("tab", { name: "Decks" }).click()
   await page.getByRole("button", { name: "Biology 101", exact: true }).first().click()
   const cardFrame = page.locator('iframe[title="Study card"]')
+  // The card-canvas colour lives on the host wrapper (the iframe element itself
+  // is transparent); assert the wrapper's background.
+  const cardHost = page.locator('[data-slot="study-card-host"]')
   await expect(cardFrame).toBeVisible({ timeout: 20_000 })
   await expect(cardFrame).toHaveAttribute("sandbox", /allow-scripts/)
   await expect(cardFrame).toHaveAttribute("srcdoc", /<html/i)
@@ -294,9 +297,9 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await page.emulateMedia({ colorScheme: "dark" })
   await expect(cardFrame).toHaveAttribute("srcdoc", /body\.nightMode/)
   await expect(cardFrame).toHaveAttribute("srcdoc", /#2c2c2c/)
-  // The iframe's pre-paint canvas matches the card's night base, so the not-ready
-  // placeholder (same colour) never flashes the app background.
-  await expect(cardFrame).toHaveCSS("background-color", "rgb(44, 44, 44)")
+  // The host wrapper's pre-paint canvas matches the card's night base, so the
+  // not-ready state (same colour) never flashes the app background.
+  await expect(cardHost).toHaveCSS("background-color", "rgb(44, 44, 44)")
   await shot(page, "student-study-dark")
 
   // Card dark style: AnkiDroid uses `night_mode` and a black canvas. Switch it
@@ -316,7 +319,7 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
     "srcdoc",
     /body\.night_mode\s*\{\s*background-color:\s*#000\b/,
   )
-  await expect(cardFrame).toHaveCSS("background-color", "rgb(0, 0, 0)")
+  await expect(cardHost).toHaveCSS("background-color", "rgb(0, 0, 0)")
   await shot(page, "student-study-ankidroid")
 
   // AnkiDroid "Dark" variant is selectable from the theme switcher and swaps the
@@ -325,7 +328,7 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await page.getByRole("menuitemradio", { name: "AnkiDroid dark" }).click()
   await expect(cardFrame).toHaveAttribute("srcdoc", /ankidroid_dark_mode/)
   await expect(cardFrame).toHaveAttribute("srcdoc", /background-color:\s*#303030/)
-  await expect(cardFrame).toHaveCSS("background-color", "rgb(48, 48, 48)")
+  await expect(cardHost).toHaveCSS("background-color", "rgb(48, 48, 48)")
   await shot(page, "student-study-ankidroid-dark")
 
   // Anjuman (blend with the app chrome): the server emits the chrome-palette base

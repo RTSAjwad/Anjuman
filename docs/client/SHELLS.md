@@ -235,12 +235,14 @@ between the core agent and the shell agent.
     only models columns/rows).
   - **Study card transitions**: the study screen **double-buffers** the card
     iframe — the current frame stays mounted and visible while the next frame
-    loads in a second, transparent iframe on top. It is swapped to visible as
-    soon as the shim posts `anki:rendered` (after `img.decode()` +
-    `document.fonts.ready` + a paint), in the same commit the old frame is
-    dropped. Result: no blank gap and no content pop-in. There is deliberately
-    **no cross-fade** right now (cf. Anki `qFade`); re-add it as a
-    preference/feature later if wanted.
+    loads **behind** it in a second, fully-rendered iframe (the card canvas
+    colour lives on the host wrapper; iframes are transparent elements, their
+    own document provides the background). When the shim posts `anki:rendered`
+    (after `img.decode()` + `document.fonts.ready` + a paint) the incoming frame
+    is raised above the current one and the old frame is dropped a moment later
+    — so the previous card stays on screen until the next is painted (no blank
+    gap, no content pop-in). There is deliberately **no cross-fade** right now
+    (cf. Anki `qFade`); re-add later as a preference if wanted.
   - **Gotchas**: generated code needs `verbatimModuleSyntax:false`; WASM-dependent
     modules must be `.client.ts(x)` (SPA prerender would otherwise import the wasm
     package server-side); generated KV bytes are `number[]` vs HTTP `Uint8Array`;
