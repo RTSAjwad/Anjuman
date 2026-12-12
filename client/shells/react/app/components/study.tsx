@@ -149,6 +149,16 @@ function StudyDone({ update }: { update: (event: Event) => void }) {
 // A single study card. The core renders the sandboxed document (CSP, JS shim,
 // styling, absolute media URLs), so the shell only requests a side and hosts
 // the iframe — it must not rewrite or assemble card HTML itself.
+type ReviewerKey = {
+  key: string;
+  shiftKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+  repeat: boolean;
+  editable: boolean;
+};
+
 function StudyCard({
   card,
   studyFrame,
@@ -191,77 +201,95 @@ function StudyCard({
     iframeRef.current?.contentWindow?.postMessage({ type: "anki:replay" }, "*");
   }, []);
 
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.repeat || event.defaultPrevented || event.isComposing) return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      // Don't steal keys while typing; leave dialogs (e.g. note editing) alone.
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (document.querySelector('[role="dialog"]')) return;
+  // Shared Anki reviewer keymap, used for host `keydown` and for keys the
+  // sandbox shim forwards from inside the card iframe. Returns true when the key
+  // was consumed (so the host listener can preventDefault).
+  const handleKey = useCallback(
+    (input: ReviewerKey): boolean => {
+      if (input.repeat) return false;
+      if (input.metaKey || input.ctrlKey || input.altKey) return false;
+      if (input.editable) return false;
+      if (document.querySelector('[role="dialog"]')) return false;
 
-      const key = event.key;
+      const key = input.key;
 
-      // Anki reviewer keymap: R replays audio; Space/Enter show the answer and
-      // then select Good; 1-4 pick Again/Hard/Good/Easy once the answer is shown.
+      // R replays audio; Space/Enter show the answer then select Good; 1-4 pick
+      // Again/Hard/Good/Easy once the answer is shown.
       if (key === "r" || key === "R") {
-        event.preventDefault();
         replay();
-        return;
+        return true;
       }
 
       // Anki "More" menu shortcuts: `-` bury card, `=` bury note, `@` suspend
       // card, `!` suspend note. Card actions toggle, mirroring the actions menu.
       if (key === "-") {
-        event.preventDefault();
         update(card.buried ? eventUnburyCard() : eventBuryCard());
-        return;
+        return true;
       }
       if (key === "@") {
-        event.preventDefault();
         update(card.suspended ? eventUnsuspendCard() : eventSuspendCard());
-        return;
+        return true;
       }
       if (key === "=") {
-        event.preventDefault();
         update(eventBuryNote());
-        return;
+        return true;
       }
       if (key === "!") {
-        event.preventDefault();
         update(eventSuspendNote());
-        return;
+        return true;
       }
 
       const isConfirm = key === " " || key === "Enter";
       if (!revealed) {
-        if (isConfirm) {
-          event.preventDefault();
-          setRevealed(true);
-        }
-        return;
+        if (isConfirm) setRevealed(true);
+        return isConfirm;
       }
 
       const rating = key === "1" ? 1 : key === "2" ? 2 : key === "3" ? 3 : key === "4" ? 4 : 0;
       if (rating !== 0) {
-        event.preventDefault();
         update(eventAnswer(rating));
-      } else if (isConfirm) {
-        event.preventDefault();
-        update(eventAnswer(3));
+        return true;
       }
+      if (isConfirm) {
+        update(eventAnswer(3));
+        return true;
+      }
+      return false;
+    },
+    [replay, revealed, update, card.buried, card.suspended],
+  );
+
+  // Keep the latest keymap reachable from the (once-registered) message bridge.
+  const handleKeyRef = useRef(handleKey);
+  useEffect(() => {
+    handleKeyRef.current = handleKey;
+  }, [handleKey]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing) return;
+      // Don't steal keys while typing; `handleKey` also ignores dialogs.
+      const target = event.target as HTMLElement | null;
+      const editable =
+        !!target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      const handled = handleKey({
+        key: event.key,
+        shiftKey: event.shiftKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        metaKey: event.metaKey,
+        repeat: event.repeat,
+        editable,
+      });
+      if (handled) event.preventDefault();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [replay, revealed, update, card.buried, card.suspended]);
+  }, [handleKey]);
 
   // A matching frame satisfies the in-flight request (the core may clear
   // `study_frame` at the start of a request, so a null must not re-request
@@ -287,7 +315,17 @@ function StudyCard({
     function onMessage(event: MessageEvent) {
       const win = iframeRef.current?.contentWindow;
       if (!win || event.source !== win) return;
-      const data = event.data as { type?: unknown; cmd?: unknown; message?: unknown } | null;
+      const data = event.data as {
+        type?: unknown;
+        cmd?: unknown;
+        message?: unknown;
+        key?: unknown;
+        shiftKey?: unknown;
+        ctrlKey?: unknown;
+        altKey?: unknown;
+        metaKey?: unknown;
+        repeat?: unknown;
+      } | null;
       if (!data || typeof data.type !== "string") return;
 
       switch (data.type) {
@@ -300,6 +338,20 @@ function StudyCard({
           // Template-script error: warn (not `console.error`, which the smoke
           // harness treats as a failure).
           console.warn("Card script error:", data.message);
+          break;
+        case "anki:key":
+          // Reviewer key forwarded from inside the frame when it has focus. The
+          // shim already filtered IME/editable/template-handled keys, so treat
+          // it like host keydown (`editable: false`).
+          handleKeyRef.current({
+            key: typeof data.key === "string" ? data.key : "",
+            shiftKey: data.shiftKey === true,
+            ctrlKey: data.ctrlKey === true,
+            altKey: data.altKey === true,
+            metaKey: data.metaKey === true,
+            repeat: data.repeat === true,
+            editable: false,
+          });
           break;
         case "anki:pycmd": {
           const cmd = typeof data.cmd === "string" ? data.cmd : "";

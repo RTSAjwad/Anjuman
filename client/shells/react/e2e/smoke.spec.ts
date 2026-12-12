@@ -261,9 +261,12 @@ test("student: own stats work; dashboard nav hidden", async ({ page }, info) => 
   await replayButton.click()
   await page.keyboard.press("r")
 
-  // Reveal via the Anki keyboard shortcut (Space), which requests the back side
-  // through the same frame channel. (Rating keys 1-4 are wired the same way but
-  // aren't pressed here, to avoid consuming the shared student's due cards.)
+  // Reveal via the Anki keyboard shortcut with focus *inside* the card iframe:
+  // the sandbox shim forwards Space to the host, which requests the back side.
+  // Without that forwarding the key is swallowed by the frame. (Rating keys 1-4
+  // work the same way but aren't pressed here, to avoid consuming the shared
+  // student's due cards.)
+  await cardBody.click()
   await page.keyboard.press("Space")
   await expect(page.getByRole("button", { name: "Again", exact: true })).toBeVisible()
   await expect(cardBody).toContainText(/\S/)
