@@ -241,6 +241,10 @@ pub enum CardDarkStyle {
     /// Anki desktop + AnkiMobile: `nightMode night_mode`, canvas `#2c2c2c`.
     #[default]
     Anki,
+    /// Anjuman: matches the app chrome's dark `--background`/`--foreground` so the
+    /// card blends with the top/bottom bars. Same class set as [`Self::Anki`];
+    /// only the palette differs (oklch tokens).
+    Anjuman,
     /// AnkiDroid night: `night_mode nightMode`, canvas `#000`.
     AnkiDroid,
     /// AnkiDroid "Dark" theme: additionally `ankidroid_dark_mode`, canvas `#303030`.
@@ -248,11 +252,13 @@ pub enum CardDarkStyle {
 }
 
 impl CardDarkStyle {
-    /// Normalize a query value: `"ankidroid"` / `"ankidroid-dark"` select those
-    /// styles; anything else (including missing) is [`CardDarkStyle::Anki`].
+    /// Normalize a query value: `"anjuman"` / `"ankidroid"` /
+    /// `"ankidroid-dark"` select those styles; anything else (including missing)
+    /// is [`CardDarkStyle::Anki`].
     #[must_use]
     pub fn from_query(value: Option<&str>) -> Self {
         match value {
+            Some("anjuman") => Self::Anjuman,
             Some("ankidroid") => Self::AnkiDroid,
             Some("ankidroid-dark") => Self::AnkiDroidDark,
             _ => Self::Anki,
@@ -264,6 +270,7 @@ impl CardDarkStyle {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Anki => "anki",
+            Self::Anjuman => "anjuman",
             Self::AnkiDroid => "ankidroid",
             Self::AnkiDroidDark => "ankidroid-dark",
         }
@@ -312,6 +319,17 @@ body.nightMode { background-color: var(--canvas); color: var(--fg); }\n\
 .nightMode .latex { filter: invert(100%); }\n\
 .nightMode img.drawing { filter: invert(1) hue-rotate(180deg); }\n";
 
+/// "Anjuman" night base: matches the app chrome's dark `--background` /
+/// `--foreground` so the card blends with the top/bottom bars. Same class set as
+/// Anki so author `.card.nightMode` / `var(--canvas)` overrides keep binding; only
+/// the palette tokens differ (kept in `oklch` for a pixel-exact match with the
+/// shell theme).
+const NIGHT_MODE_ANJUMAN: &str = "\
+:root { --canvas: oklch(0.145 0 0); --fg: oklch(0.985 0 0); }\n\
+body.nightMode { background-color: var(--canvas); color: var(--fg); }\n\
+.nightMode .latex { filter: invert(100%); }\n\
+.nightMode img.drawing { filter: invert(1) hue-rotate(180deg); }\n";
+
 /// AnkiDroid night base (black canvas, white foreground).
 const NIGHT_MODE_ANKIDROID: &str = "\
 body.night_mode { background-color: #000; color: #fff; }\n\
@@ -355,6 +373,10 @@ pub fn build_card_document(rendered_side: &str, styling: &str, opts: &SandboxOpt
             CardDarkStyle::Anki => (
                 format!("{card_class} nightMode night_mode"),
                 NIGHT_MODE_ANKI.to_string(),
+            ),
+            CardDarkStyle::Anjuman => (
+                format!("{card_class} nightMode night_mode"),
+                NIGHT_MODE_ANJUMAN.to_string(),
             ),
             CardDarkStyle::AnkiDroid => (
                 format!("{card_class} night_mode nightMode"),
@@ -641,11 +663,38 @@ mod tests {
     fn unknown_dark_style_defaults_to_anki() {
         assert_eq!(CardDarkStyle::from_query(None), CardDarkStyle::Anki);
         assert_eq!(CardDarkStyle::from_query(Some("bogus")), CardDarkStyle::Anki);
+        assert_eq!(CardDarkStyle::from_query(Some("anjuman")), CardDarkStyle::Anjuman);
         assert_eq!(CardDarkStyle::from_query(Some("ankidroid")), CardDarkStyle::AnkiDroid);
         assert_eq!(
             CardDarkStyle::from_query(Some("ankidroid-dark")),
             CardDarkStyle::AnkiDroidDark
         );
+    }
+
+    #[test]
+    fn anjuman_style_uses_app_background_canvas() {
+        let doc = build_card_document(
+            "x",
+            "",
+            &SandboxOptions {
+                night_mode: true,
+                card_dark_style: CardDarkStyle::Anjuman,
+                ..SandboxOptions::default()
+            },
+        );
+        // Same class set as Anki, so author `.card.nightMode` overrides bind…
+        assert!(
+            doc.contains("<body class=\"card card1 nightMode night_mode\">"),
+            "{doc}"
+        );
+        // …but the palette is the app chrome's dark background/foreground.
+        assert!(doc.contains("--canvas: oklch(0.145 0 0)"), "{doc}");
+        assert!(doc.contains("--fg: oklch(0.985 0 0)"), "{doc}");
+        assert!(doc.contains("background-color: var(--canvas)"), "{doc}");
+        assert!(!doc.contains("ankidroid_dark_mode"), "{doc}");
+        assert!(!doc.contains("body.night_mode {"), "{doc}");
+        // Normalization round-trips Anjuman (not collapsed to anki).
+        assert_eq!(CardDarkStyle::Anjuman.as_str(), "anjuman");
     }
 
     #[test]

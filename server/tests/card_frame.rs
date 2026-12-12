@@ -498,6 +498,25 @@ async fn frame_echoes_and_applies_card_dark_style() {
     assert!(frame.srcdoc.contains("ankidroid_dark_mode"), "{}", frame.srcdoc);
     assert!(frame.srcdoc.contains("#303030"), "{}", frame.srcdoc);
 
+    // Anjuman (app-chrome palette, same class set as Anki).
+    let (_status, frame) = get_frame(
+        &app,
+        card_id,
+        "side=front&night=true&card_dark_style=anjuman",
+        &token,
+    )
+    .await;
+    let frame = frame.expect("frame");
+    assert_eq!(frame.card_dark_style, "anjuman");
+    assert!(
+        frame
+            .srcdoc
+            .contains("<body class=\"card card1 nightMode night_mode\">"),
+        "{}",
+        frame.srcdoc
+    );
+    assert!(frame.srcdoc.contains("--canvas: oklch(0.145 0 0)"), "{}", frame.srcdoc);
+
     // Unknown → anki.
     let (_status, frame) = get_frame(
         &app,

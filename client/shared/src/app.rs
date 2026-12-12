@@ -5312,6 +5312,7 @@ impl crux_core::App for Anjuman {
                 let side = if side == "back" { "back" } else { "front" };
                 // Constrain to the known dark styles; unknown/empty → Anki.
                 let card_dark_style = match card_dark_style.as_str() {
+                    "anjuman" => "anjuman",
                     "ankidroid" => "ankidroid",
                     "ankidroid-dark" => "ankidroid-dark",
                     _ => "anki",
@@ -8464,6 +8465,35 @@ mod tests {
             }
             other => panic!("expected one Http effect, got {other:?}"),
         }
+    }
+
+    /// The chrome-matching `anjuman` style passes through (not collapsed to anki)
+    /// and is kept in the pending key so the echoed frame matches.
+    #[test]
+    fn study_frame_requested_passes_anjuman_style() {
+        let mut model = authenticated_model();
+        let effects = update(
+            Event::StudyFrameRequested {
+                card_id: 11,
+                side: "front".to_string(),
+                night: true,
+                card_dark_style: "anjuman".to_string(),
+            },
+            &mut model,
+        );
+        match effects.as_slice() {
+            [Effect::Http(req)] => {
+                assert_eq!(
+                    req.operation.url.as_str(),
+                    "http://127.0.0.1:3000/cards/11/frame?side=front&night=true&card_dark_style=anjuman"
+                );
+            }
+            other => panic!("expected one Http effect, got {other:?}"),
+        }
+        assert_eq!(
+            model.pending_frame,
+            Some((11, "front".to_string(), true, "anjuman".to_string()))
+        );
     }
 
     /// `StudyFrameDone(Ok)` stores the frame (when it matches the pending
