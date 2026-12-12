@@ -235,14 +235,13 @@ between the core agent and the shell agent.
     only models columns/rows).
   - **Study card transitions**: the study screen **double-buffers** the card
     iframe — the current frame stays mounted and visible while the next frame
-    loads **behind** it in a second, fully-rendered iframe (the card canvas
-    colour lives on the host wrapper; iframes are transparent elements, their
-    own document provides the background). When the shim posts `anki:rendered`
-    (after `img.decode()` + `document.fonts.ready` + a paint) the incoming frame
-    is raised above the current one and the old frame is dropped a moment later
-    — so the previous card stays on screen until the next is painted (no blank
-    gap, no content pop-in). There is deliberately **no cross-fade** right now
-    (cf. Anki `qFade`); re-add later as a preference if wanted.
+    loads **behind** it, and is raised on `anki:rendered`. The only guarantee is
+    that the previous iframe stays until the new one is ready, so there is no
+    flicker from a *missing* iframe. A brief content flicker during the new
+    document's load is **expected and accepted**: Anjuman renders every
+    side/card as a fresh sandboxed iframe, whereas Anki updates the existing
+    card DOM in place. No cross-fade for now. See
+    [`support/anki-parity.md`](../support/anki-parity.md) §2.3.1.
   - **Gotchas**: generated code needs `verbatimModuleSyntax:false`; WASM-dependent
     modules must be `.client.ts(x)` (SPA prerender would otherwise import the wasm
     package server-side); generated KV bytes are `number[]` vs HTTP `Uint8Array`;

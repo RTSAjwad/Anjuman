@@ -81,6 +81,35 @@ The shell hosts the server-owned `srcdoc` in an iframe and runs the
 `postMessage` bridge (`anki:ready` / `anki:rendered` / `anki:error` /
 `anki:resize` / `anki:pycmd`).
 
+### 2.3.1 Card rendering: Anki updates in place; Anjuman reloads an ephemeral iframe
+
+This is a deliberate architectural difference and the source of the brief study
+flicker we accept for now.
+
+- **Anki** renders into a long-lived reviewer document and updates it **in
+  place**: `_updateQA` hides `#qa` (`opacity: 0`), sets `#qa.innerHTML` to the
+  new side, preloads resources, then shows it (`opacity: 1`), optionally animating
+  with `qFade`. The document, its event loop and its compositor layer already
+  exist — no navigation happens.
+- **Anjuman** treats each rendered side as an **ephemeral, server-built sandboxed
+  iframe**: the shell requests a fresh frame (`Event::StudyFrameRequested` →
+  server `build_card_document`) and hosts it as a new `srcdoc`. Switching
+  side/card means loading a **new document** (parse → layout → first paint →
+  compositor raster), then discarding it.
+
+Consequences:
+
+- A brief **content flicker** on side/card changes is inherent to reloading a
+  document. It is **accepted for now**; the shell does not try to eliminate it.
+- The shell keeps the **previous iframe visible until the new one reports
+  `anki:rendered`** (double-buffered: the next frame loads behind the current
+  one and is raised when ready), so there is no flicker from an *absent* iframe —
+  only the document-load content flicker remains.
+- Eliminating it entirely would need an in-place update path (send the new side +
+  Styling + body class to the existing iframe instead of a new `srcdoc`),
+  mirroring Anki's `_updateQA`. That is a larger core/server change and is
+  deferred.
+
 ### 2.4 Media serving
 
 Signed, short-lived capability URLs — `/media/{id}?exp=…&sig=…` — because

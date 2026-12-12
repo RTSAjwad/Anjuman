@@ -213,11 +213,16 @@ function StudyCard({
     studyFrame.card_dark_style === cardStyle;
   const frame = frameMatches ? studyFrame : null;
 
-  // Double-buffered frame hosting: keep the current card mounted and visible
-  // while the next frame loads in a second, transparent iframe on top. When the
-  // new frame reports `anki:rendered` (images decoded, fonts settled, painted) it
-  // is flipped to visible in the same commit that drops the old one — so the card
-  // area never goes blank between cards, and no content pops in (no fade).
+  // Double-buffered frame hosting: the current card stays mounted and visible
+  // while the next frame loads in a second iframe behind it, and is raised above
+  // it once it reports `anki:rendered`. That is the only wait — the previous
+  // iframe stays until the new one is ready, so the card area is never empty.
+  //
+  // Anjuman renders every side/card as a fresh sandboxed iframe document (the
+  // server builds a new `srcdoc`); Anki instead updates the existing card DOM in
+  // place. That reload means a brief content flicker during the document's
+  // parse/layout/first-paint is inherent and accepted for now — see
+  // `docs/support/anki-parity.md`.
   const [layers, setLayers] = useState<FrameLayer[]>([]);
   const layersRef = useRef<FrameLayer[]>(layers);
   layersRef.current = layers;
@@ -231,22 +236,15 @@ function StudyCard({
   const targetSrcdoc = frame?.srcdoc ?? null;
 
   useEffect(() => {
-    if (!targetSrcdoc || targetSrcdoc === shownSrcdoc) return;
+    const latest = latestFrameRef.current;
+    if (!latest || latest.srcdoc === shownSrcdoc) return;
     const pending = layers.find((l) => !l.shown);
-    if (pending?.frame.srcdoc === targetSrcdoc) return;
-    let cancelled = false;
-    void preloadFrameImages(targetSrcdoc).finally(() => {
-      const latest = latestFrameRef.current;
-      // Drop a stale preload if another frame superseded this one.
-      if (cancelled || !latest || latest.srcdoc !== targetSrcdoc) return;
-      setLayers((prev) => [
-        ...prev.filter((l) => l.shown),
-        { id: nextLayerId.current++, frame: latest, shown: false },
-      ]);
-    });
-    return () => {
-      cancelled = true;
-    };
+    if (pending?.frame.srcdoc === latest.srcdoc) return;
+    // Start loading the next frame immediately (behind the current one).
+    setLayers((prev) => [
+      ...prev.filter((l) => l.shown),
+      { id: nextLayerId.current++, frame: latest, shown: false },
+    ]);
   }, [targetSrcdoc, shownSrcdoc, layers]);
 
   const requested = useRef<string | null>(null);
@@ -682,53 +680,6 @@ export function StudyControls({
       </Dialog>
     </div>
   );
-}
-
-// Preload a card frame's images in the host while the previous card is still
-// visible, so the swapped-in document paints fully formed. Best-effort: a
-// missing/slow image never blocks the card (errors resolve; overall timeout).
-async function preloadFrameImages(srcdoc: string): Promise<void> {
-  if (typeof DOMParser === "undefined" || typeof Image === "undefined") return;
-  try {
-    const doc = new DOMParser().parseFromString(srcdoc, "text/html");
-    const urls = new Set<string>();
-    for (const img of Array.from(doc.querySelectorAll("img[src]"))) {
-      const src = img.getAttribute("src");
-      if (src) urls.add(src);
-    }
-    // Also catch inline background-image: url(...) (common in card Styling).
-    for (const el of Array.from(doc.querySelectorAll("[style]"))) {
-      const style = el.getAttribute("style") ?? "";
-      for (const match of style.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g)) {
-        const url = match[2];
-        if (url) urls.add(url);
-      }
-    }
-    if (urls.size === 0) return;
-    const loads = Array.from(
-      urls,
-      (url) =>
-        new Promise<void>((resolve) => {
-          const image = new Image();
-          let settled = false;
-          const finish = () => {
-            if (settled) return;
-            settled = true;
-            resolve();
-          };
-          image.onload = finish;
-          image.onerror = finish;
-          image.src = url;
-          if (image.decode) void image.decode().then(finish).catch(finish);
-        }),
-    );
-    await Promise.race([
-      Promise.all(loads),
-      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-    ]);
-  } catch {
-    // Best-effort; never block the card on a preload failure.
-  }
 }
 
 // Pre-paint host background behind the iframe, matching the selected card's
