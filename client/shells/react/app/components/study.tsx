@@ -426,10 +426,10 @@ function StudyCard({
             style={{
               backgroundColor: cardCanvas,
               // Hidden until the document has fully rendered (images loaded), so
-              // a not-yet-ready card never flashes partial content. The wrapper's
-              // matching canvas colour shows through meanwhile.
+              // a not-yet-ready card never flashes partial content; the wrapper's
+              // matching canvas colour shows through meanwhile. Shown instantly
+              // once ready — no cross-fade (deferred feature, see SHELLS.md §8).
               opacity: contentReady ? 1 : 0,
-              transition: "opacity 120ms ease-out",
               pointerEvents: contentReady ? "auto" : "none",
             }}
             sandbox={displayFrame.sandbox}

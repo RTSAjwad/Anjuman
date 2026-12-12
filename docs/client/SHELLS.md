@@ -233,6 +233,12 @@ between the core agent and the shell agent.
   - **Browser table**: TanStack Table v9 in **manual mode** (sort/filter/
     pagination stay server-owned via `CardsRequested`/`NotesRequested`; TanStack
     only models columns/rows).
+  - **Study card transitions**: the study iframe stays hidden until its
+    document posts `anki:rendered` (i.e. `load` — images loaded), then appears
+    **instantly** — there is deliberately **no cross-fade** right now. A
+    fade-in (cf. Anki's `qFade`) was removed; re-add it as a preference/feature
+    later if wanted. While hidden, a wrapper with the matching card canvas
+    colour is shown so there is no wrong-colour flash.
   - **Gotchas**: generated code needs `verbatimModuleSyntax:false`; WASM-dependent
     modules must be `.client.ts(x)` (SPA prerender would otherwise import the wasm
     package server-side); generated KV bytes are `number[]` vs HTTP `Uint8Array`;
