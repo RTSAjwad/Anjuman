@@ -73,7 +73,9 @@ Contract: [`template-js-sandbox.md`](./template-js-sandbox.md). Implemented in
 - an **Anki JS-API shim** (`anki.*`), a `pycmd` **allowlist**, `play:` media,
   execution timeouts; add-on commands are no-ops;
 - **night-mode** base injected server-side (canvas `#1f1f1f`, foreground
-  `#e5e5e5`; only LaTeX and drawings are inverted).
+  `#e5e5e5` — an approximation of Anki; only LaTeX and drawings are inverted).
+  Exact Anki values (`#2c2c2c`/`#fcfcfc`) and the planned Anki-vs-AnkiDroid
+  style toggle are in [`client/CARD_NIGHT_MODES_PLAN.md`](../client/CARD_NIGHT_MODES_PLAN.md).
 
 The shell hosts the server-owned `srcdoc` in an iframe and runs the
 `postMessage` bridge (`anki:ready` / `anki:rendered` / `anki:error` /

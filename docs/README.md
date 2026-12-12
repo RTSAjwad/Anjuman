@@ -40,6 +40,7 @@ Stories in `ROADMAP.md` are derived from them.
 | [`client/SHELLS.md`](./client/SHELLS.md) | The shell implementation guide (capability + effect-resolve patterns). |
 | [`client/STATS_DECISIONS.md`](./client/STATS_DECISIONS.md) | Recorded decisions/approximations for the Anki-parity stats cards. |
 | [`client/IMPORT_AND_SEED_PLAN.md`](./client/IMPORT_AND_SEED_PLAN.md) | Plan for the lossless Anki `.apkg` importer + one-year simulated-school seed. |
+| [`client/CARD_NIGHT_MODES_PLAN.md`](./client/CARD_NIGHT_MODES_PLAN.md) | Plan for dual card dark styles (Anki/AnkiMobile vs AnkiDroid) with a user toggle; exact Anki/AnkiDroid colours. |
 | [`support/anki-parity.md`](./support/anki-parity.md) | **Delivery summary** of the Anki-parity features built for the simulation (importer, renderer, JS sandbox, media, import UI, seed) — where each lives + how to run it. |
 | [`../client/README.md`](../client/README.md) | Client build/run/prerequisites quick reference. |
 
